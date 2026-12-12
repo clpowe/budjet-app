@@ -1,76 +1,58 @@
 import { v } from "convex/values";
-import { getEffectiveTimeZone } from "./households";
-import { loadActiveGoalQueue, projectActiveGoalAllocations } from "./lib/active_goal_queue";
-import { requireHouseholdMember } from "./lib/household_access";
-import {
-  getSavingsSnapshot,
-  listSavingsActivity,
-  sumClosedPositiveContributions,
-} from "./lib/savings_account";
-import { getLocalMonthPeriod } from "../shared/utils/local-date.ts";
 import { query } from "./_generated/server";
-
-const DAYS_IN_PLAN = 30n;
+import { loadActiveGoalQueue, projectActiveGoalAllocations } from "./lib/active_goal_queue";
+import { loadDailyBudget } from "./lib/daily_budget";
+import { requireHouseholdMember } from "./lib/household_access";
+import { readSavingsBalance } from "./lib/savings_account";
+import { savingsSummaryValidator } from "./savings";
 
 const nextGoalSummaryValidator = v.object({
   goalId: v.id("goals"),
   name: v.string(),
-  estimatedCostCents: v.int64(),
-  allocatedCents: v.int64(),
-  remainingCents: v.int64(),
+  estimatedCost: v.int64(),
+  allocated: v.int64(),
+  remaining: v.int64(),
   progressBasisPoints: v.number(),
-  targetDate: v.optional(v.number()),
-});
-
-const savingsBalance = v.object({
-  positionCents: v.int64(),
-  availableCents: v.int64(),
-  recoveryCents: v.int64(),
-  todayOverageAdjustmentCents: v.int64(),
-  projectedEndOfDayContributionCents: v.int64(),
+  targetDateMs: v.optional(v.number()),
 });
 
 const homeSummaryValidator = v.object({
   period: v.object({
     localMonth: v.string(),
-    elapsedDays: v.number(),
+    localDate: v.string(),
+    dayOfMonth: v.number(),
   }),
-  plan: v.object({
-    dailyAllowanceCents: v.int64(),
-    allowanceCents: v.int64(),
-    safeToSpendCents: v.int64(),
-    closedPositiveSavingsContributionCents: v.int64(),
+  budget: v.object({
+    dailyAllowance: v.int64(),
+    /** Carried into today from earlier days this month; negative after overspending. */
+    carriedOver: v.int64(),
+    todayBudget: v.int64(),
+    leftToday: v.int64(),
+    movedToSavingsThisMonth: v.int64(),
   }),
   spending: v.object({
     monthToDate: v.object({
-      expenseCents: v.int64(),
-      savingsFundedCents: v.int64(),
-      budgetImpactCents: v.int64(),
-      averageDailyBudgetImpactCents: v.int64(),
-      budgetImpactVarianceCents: v.int64(),
+      total: v.int64(),
+      fromSavings: v.int64(),
+      fromAllowance: v.int64(),
+      averageDailyFromAllowance: v.int64(),
     }),
     today: v.object({
-      expenseCents: v.int64(),
-      budgetImpactCents: v.int64(),
+      total: v.int64(),
+      fromAllowance: v.int64(),
     }),
   }),
-  savings: savingsBalance,
+  savings: savingsSummaryValidator,
+  leftoverOffer: v.union(
+    v.null(),
+    v.object({
+      localDate: v.string(),
+      amount: v.int64(),
+      monthEnded: v.boolean(),
+    }),
+  ),
   nextGoal: v.union(v.null(), nextGoalSummaryValidator),
 });
-
-type SafeToSpendInputs = {
-  planAllowanceCents: bigint;
-  budgetImpactExpenseCents: bigint;
-  closedPositiveSavingsContributionCents: bigint;
-};
-
-export function calculateSafeToSpendCents({
-  planAllowanceCents,
-  budgetImpactExpenseCents,
-  closedPositiveSavingsContributionCents,
-}: SafeToSpendInputs): bigint {
-  return planAllowanceCents - budgetImpactExpenseCents - closedPositiveSavingsContributionCents;
-}
 
 export const getHomeSummary = query({
   args: {
@@ -80,105 +62,63 @@ export const getHomeSummary = query({
   handler: async (ctx, args) => {
     const { household } = await requireHouseholdMember(ctx);
 
-    const timeZone = getEffectiveTimeZone(household, args.asOfTimestamp);
-    const period = getLocalMonthPeriod(args.asOfTimestamp, timeZone);
-    const [{ rollups }, currentSavings, activeItems] = await Promise.all([
-      listSavingsActivity(ctx, household._id, {
-        startLocalDate: period.startLocalDate,
-        endExclusiveLocalDate: period.toDateEndExclusiveLocalDate,
-      }),
-      getSavingsSnapshot(ctx, household, args.asOfTimestamp),
+    const [daily, balance, activeItems] = await Promise.all([
+      loadDailyBudget(ctx, household, args.asOfTimestamp),
+      readSavingsBalance(ctx, household._id),
       loadActiveGoalQueue(ctx, household._id),
     ]);
 
-    const monthToDateSpending = rollups.reduce(
+    const monthToDate = daily.monthRollups.reduce(
       (sum, rollup) => ({
-        expenseCents: sum.expenseCents + rollup.totalSpentCents,
-        savingsFundedCents: sum.savingsFundedCents + rollup.spentFromSavingsCents,
-        budgetImpactCents:
-          sum.budgetImpactCents + (rollup.totalSpentCents - rollup.spentFromSavingsCents),
+        total: sum.total + rollup.totalSpentCents,
+        fromSavings: sum.fromSavings + rollup.spentFromSavingsCents,
+        fromAllowance: sum.fromAllowance + (rollup.totalSpentCents - rollup.spentFromSavingsCents),
       }),
-      {
-        expenseCents: 0n,
-        savingsFundedCents: 0n,
-        budgetImpactCents: 0n,
-      },
+      { total: 0n, fromSavings: 0n, fromAllowance: 0n },
     );
-    // Only positive closes move plan allowance into savings. Negative closes are
-    // already represented by the month's budget-impact spending.
-    const closedPositiveSavingsContributionCents = sumClosedPositiveContributions({
-      rollups,
-      allowanceCents: currentSavings.dailyAllowanceCents,
-      firstEligibleLocalDate: currentSavings.firstEligibleLocalDate,
-      todayLocalDate: currentSavings.localDate,
-      startLocalDate: period.startLocalDate,
-      endExclusiveLocalDate: period.toDateEndExclusiveLocalDate,
-      timeZone,
-    });
-    const currentDayRollup = rollups.find((rollup) => rollup.localDate === period.currentLocalDate);
-    const todayExpenseCents = currentDayRollup?.totalSpentCents ?? 0n;
-    // Safe-to-spend uses the product's fixed 30-day plan even though pace is
-    // reported for the household's calendar month to date.
-    const planAllowanceCents = currentSavings.dailyAllowanceCents * DAYS_IN_PLAN;
-    const safeToSpendCents = calculateSafeToSpendCents({
-      planAllowanceCents,
-      budgetImpactExpenseCents: monthToDateSpending.budgetImpactCents,
-      closedPositiveSavingsContributionCents,
-    });
-    const averageDailyBudgetImpactCents =
-      monthToDateSpending.budgetImpactCents / BigInt(period.elapsedDays);
-    const budgetImpactVarianceCents =
-      currentSavings.dailyAllowanceCents * BigInt(period.elapsedDays) -
-      monthToDateSpending.budgetImpactCents;
-    const nextAllocation = projectActiveGoalAllocations(
-      currentSavings.availableCents,
-      activeItems,
-    )[0];
+    const todayRollup = daily.monthRollups.find((rollup) => rollup.localDate === daily.localDate);
+    const dayOfMonth = Number(daily.localDate.slice(8, 10));
+
+    const nextAllocation = projectActiveGoalAllocations(balance, activeItems)[0];
     const nextGoal = nextAllocation
       ? {
           goalId: nextAllocation.goal._id,
           name: nextAllocation.goal.name,
-          estimatedCostCents: nextAllocation.goal.estimatedCostCents,
-          allocatedCents: nextAllocation.allocatedCents,
-          remainingCents: nextAllocation.remainingCents,
+          estimatedCost: nextAllocation.goal.estimatedCostCents,
+          allocated: nextAllocation.allocatedCents,
+          remaining: nextAllocation.remainingCents,
           progressBasisPoints: nextAllocation.progressBasisPoints,
           ...(nextAllocation.goal.targetDate !== undefined
-            ? { targetDate: nextAllocation.goal.targetDate }
+            ? { targetDateMs: nextAllocation.goal.targetDate }
             : {}),
         }
       : null;
 
-    const savings = {
-      positionCents: currentSavings.positionCents,
-      availableCents: currentSavings.availableCents,
-      recoveryCents: currentSavings.shortfallCents,
-      todayOverageAdjustmentCents: currentSavings.todayOverageAdjustmentCents,
-      projectedEndOfDayContributionCents: currentSavings.projectedEndOfDayContributionCents,
-    };
-
     return {
       period: {
-        localMonth: period.localMonth,
-        elapsedDays: period.elapsedDays,
+        localMonth: daily.localDate.slice(0, 7),
+        localDate: daily.localDate,
+        dayOfMonth,
       },
-      plan: {
-        dailyAllowanceCents: currentSavings.dailyAllowanceCents,
-        allowanceCents: planAllowanceCents,
-        safeToSpendCents,
-        closedPositiveSavingsContributionCents,
+      budget: {
+        dailyAllowance: household.allowanceCents,
+        carriedOver: daily.budget.carriedOver,
+        todayBudget: daily.budget.todayBudget,
+        leftToday: daily.budget.leftToday,
+        movedToSavingsThisMonth: daily.budget.movedToSavingsThisMonth,
       },
       spending: {
         monthToDate: {
-          ...monthToDateSpending,
-          averageDailyBudgetImpactCents,
-          budgetImpactVarianceCents,
+          ...monthToDate,
+          averageDailyFromAllowance: monthToDate.fromAllowance / BigInt(dayOfMonth),
         },
         today: {
-          expenseCents: todayExpenseCents,
-          budgetImpactCents: currentSavings.budgetImpactExpenseCents,
+          total: todayRollup?.totalSpentCents ?? 0n,
+          fromAllowance: daily.budget.spentToday,
         },
       },
-      savings,
+      savings: { balance },
+      leftoverOffer: daily.offer,
       nextGoal,
     };
   },

@@ -2,24 +2,20 @@ import { LOCAL_DATE_PATTERN } from "../../shared/utils/local-date.ts";
 
 export type GoalGuidance =
   | { kind: "ready" }
-  | { kind: "recovery"; amountCents: bigint }
-  | { kind: "negative_today"; amountCents: bigint }
-  | { kind: "target"; dailyCents: bigint; targetLocalDate: string }
+  | { kind: "target"; daily: bigint; targetLocalDate: string }
   | {
       kind: "pace";
-      dailyCents: bigint;
+      daily: bigint;
       daysToReady: number;
       readyLocalDate: string;
     }
   | { kind: "starter" };
 
 export type GoalGuidanceInput = {
-  remainingCents: bigint;
+  remaining: bigint;
   todayLocalDate: string;
   targetLocalDate?: string;
-  recentDailyPaceCents: bigint;
-  recoveryAmountCents: bigint;
-  todayOverageAdjustmentCents: bigint;
+  recentDailyPace: bigint;
 };
 
 function localDateToTimestamp(localDate: string): number | undefined {
@@ -61,29 +57,13 @@ function ceilDivide(dividend: bigint, divisor: bigint): bigint {
 }
 
 export function getGoalGuidance({
-  remainingCents,
+  remaining,
   todayLocalDate,
   targetLocalDate,
-  recentDailyPaceCents,
-  recoveryAmountCents,
-  todayOverageAdjustmentCents,
+  recentDailyPace,
 }: GoalGuidanceInput): GoalGuidance {
-  if (recoveryAmountCents > 0n) {
-    return {
-      kind: "recovery",
-      amountCents: recoveryAmountCents,
-    };
-  }
-
-  if (remainingCents <= 0n) {
+  if (remaining <= 0n) {
     return { kind: "ready" };
-  }
-
-  if (todayOverageAdjustmentCents < 0n) {
-    return {
-      kind: "negative_today",
-      amountCents: -todayOverageAdjustmentCents,
-    };
   }
 
   if (targetLocalDate) {
@@ -92,20 +72,17 @@ export function getGoalGuidance({
     if (daysUntilTarget !== undefined) {
       return {
         kind: "target",
-        dailyCents:
-          daysUntilTarget > 0
-            ? ceilDivide(remainingCents, BigInt(daysUntilTarget))
-            : remainingCents,
+        daily: daysUntilTarget > 0 ? ceilDivide(remaining, BigInt(daysUntilTarget)) : remaining,
         targetLocalDate,
       };
     }
   }
 
-  if (recentDailyPaceCents <= 0n) {
+  if (recentDailyPace <= 0n) {
     return { kind: "starter" };
   }
 
-  const daysToReady = Number(ceilDivide(remainingCents, recentDailyPaceCents));
+  const daysToReady = Number(ceilDivide(remaining, recentDailyPace));
 
   if (!Number.isSafeInteger(daysToReady)) {
     return { kind: "starter" };
@@ -119,7 +96,7 @@ export function getGoalGuidance({
 
   return {
     kind: "pace",
-    dailyCents: recentDailyPaceCents,
+    daily: recentDailyPace,
     daysToReady,
     readyLocalDate,
   };

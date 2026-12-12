@@ -15,9 +15,14 @@ const totalDollars = computed(() =>
       :amount="totalDollars"
     >
       <template #actions>
-        <app-drawer title="income-add" label="Add income">
-          <income-add drawer-id="income-add" />
-        </app-drawer>
+        <AppDialog title="Add income">
+          <template #trigger="{ open }">
+            <button type="button" @click="open">Add income</button>
+          </template>
+          <template #default="{ close }">
+            <IncomeAdd @saved="close" />
+          </template>
+        </AppDialog>
       </template>
     </app-main-card>
 

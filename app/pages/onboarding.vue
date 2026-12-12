@@ -74,7 +74,7 @@ const form = useForm({
         </button>
       </div>
 
-      <form class="app-form" novalidate @submit.prevent.stop="form.handleSubmit">
+      <form class="l-stack app-form" novalidate @submit.prevent.stop="form.handleSubmit">
         <form.Field
           v-if="mode === 'create'"
           name="householdName"

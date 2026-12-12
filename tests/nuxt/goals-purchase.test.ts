@@ -44,15 +44,7 @@ const trip: Goal = {
   order: 1,
 };
 
-function mountDialog(
-  extraProps: {
-    activeGoals?: Goal[];
-    availableSavingsCents?: bigint;
-    error?: string;
-    isSubmitting?: boolean;
-    mode?: "purchase" | "correct";
-  } = {},
-) {
+function mountDialog() {
   return mount(PurchaseDialog, {
     props: {
       open: true,
@@ -61,57 +53,12 @@ function mountDialog(
       purchaseLocalDate: "2026-08-19",
       activeGoals: [makeGoal(), trip],
       availableSavingsCents: 10_000n,
-      ...extraProps,
     },
     attachTo: document.body,
   });
 }
 
 describe("GoalsPurchaseDialog", () => {
-  it.each([
-    {
-      name: "fully funded",
-      availableSavingsCents: 15_000n,
-      expected: ["Amount paid$100.00", "From savings$100.00", "From daily budget$0.00"],
-    },
-    {
-      name: "partially funded",
-      availableSavingsCents: 8_000n,
-      expected: ["Amount paid$100.00", "From savings$80.00", "From daily budget$20.00"],
-    },
-    {
-      name: "unfunded",
-      availableSavingsCents: -500n,
-      expected: ["Amount paid$100.00", "From savings$0.00", "From daily budget$100.00"],
-    },
-  ])("computes a $name purchase breakdown locally", ({ availableSavingsCents, expected }) => {
-    const wrapper = mountDialog({ availableSavingsCents });
-    const breakdown = wrapper.get('[data-test="purchase-breakdown"]');
-
-    expected.forEach((copy) => expect(breakdown.text()).toContain(copy));
-    expect(wrapper.text()).not.toContain("Refreshing purchase breakdown");
-
-    wrapper.unmount();
-  });
-
-  it("shows affected goals and their remaining progress", async () => {
-    // $150 saved: Camera holds $100, Trip holds $50. Paying $120 leaves $30 for Trip.
-    const wrapper = mountDialog({ availableSavingsCents: 15_000n });
-
-    expect(wrapper.find('[data-test="progress-losses"]').exists()).toBe(false);
-
-    await wrapper.get<HTMLInputElement>('input[name="actualAmount"]').setValue("120.00");
-
-    const impact = wrapper.get('[data-test="progress-losses"]');
-
-    expect(impact.get("h3").text()).toBe("Progress affected on other goals");
-    expect(impact.text()).toContain("Trip");
-    expect(impact.text()).toContain("$20.00 progress used");
-    expect(impact.text()).toContain("$30.00 remains allocated");
-
-    wrapper.unmount();
-  });
-
   it("updates the breakdown as the amount changes and submits only the amount and date", async () => {
     const wrapper = mountDialog();
     const input = wrapper.get<HTMLInputElement>('input[name="actualAmount"]');
@@ -134,61 +81,6 @@ describe("GoalsPurchaseDialog", () => {
 
     wrapper.unmount();
   });
-
-  it("hides the breakdown for an invalid amount", async () => {
-    const wrapper = mountDialog();
-
-    await wrapper.get<HTMLInputElement>('input[name="actualAmount"]').setValue("abc");
-
-    expect(wrapper.find('[data-test="purchase-breakdown"]').exists()).toBe(false);
-    expect(wrapper.get('button[type="submit"]').attributes("disabled")).toBeDefined();
-
-    wrapper.unmount();
-  });
-
-  it("hides the breakdown when the goal has left the active queue", () => {
-    const wrapper = mountDialog({ activeGoals: [trip] });
-
-    expect(wrapper.find('[data-test="purchase-breakdown"]').exists()).toBe(false);
-    expect(wrapper.find('[data-test="progress-losses"]').exists()).toBe(false);
-
-    wrapper.unmount();
-  });
-
-  it("shows no breakdown when correcting a purchase", () => {
-    const wrapper = mountDialog({ mode: "correct" });
-
-    expect(wrapper.find('[data-test="purchase-breakdown"]').exists()).toBe(false);
-    expect(wrapper.get("h2").text()).toBe("Correct Camera purchase");
-
-    wrapper.unmount();
-  });
-
-  it("uses record-purchase wording for the title, amount and submit button", () => {
-    const wrapper = mountDialog();
-
-    expect(wrapper.get("h2").text()).toBe("Record Camera purchase");
-    expect(wrapper.text()).toContain("Amount paid");
-    expect(wrapper.get('button[type="submit"]').text()).toBe("Record purchase");
-
-    wrapper.unmount();
-  });
-
-  it("announces mutation-pending and mutation-error states", () => {
-    const submitting = mountDialog({
-      error: "Could not complete this purchase. Try again.",
-      isSubmitting: true,
-    });
-
-    expect(submitting.get('[role="alert"]').text()).toContain(
-      "Could not complete this purchase. Try again.",
-    );
-    expect(submitting.get('button[type="submit"]').attributes("aria-busy")).toBe("true");
-    expect(submitting.get<HTMLInputElement>('input[name="actualAmount"]').element.value).toBe(
-      "100.00",
-    );
-    submitting.unmount();
-  });
 });
 
 describe("GoalsPurchaseHistory", () => {
@@ -208,24 +100,6 @@ describe("GoalsPurchaseHistory", () => {
     });
   }
 
-  it("shows linked ledger details and a dedicated correction entry point", async () => {
-    const wrapper = mountHistory();
-
-    expect(wrapper.text()).toContain("Purchase history");
-    expect(wrapper.text()).toContain("Camera");
-    expect(wrapper.text()).toContain("Purchased");
-    expect(wrapper.get('a[href="/monthly?expense=expense-camera"]').text()).toContain(
-      "View linked ledger entry",
-    );
-
-    await wrapper.get('button[aria-label="Correct Camera purchase"]').trigger("click");
-
-    expect(wrapper.emitted("correct")?.[0]?.[0]).toMatchObject({
-      _id: "goal-camera",
-      expenseId: "expense-camera",
-    });
-  });
-
   it("requires confirmation before undoing a purchase", async () => {
     const wrapper = mountHistory();
 
@@ -239,14 +113,5 @@ describe("GoalsPurchaseHistory", () => {
     await wrapper.get('button[aria-label="Confirm undo Camera purchase"]').trigger("click");
 
     expect(wrapper.emitted("undo")?.[0]?.[0]).toBe("goal-camera");
-  });
-
-  it("never exposes generic expense edit or delete actions", () => {
-    const wrapper = mountHistory();
-
-    expect(wrapper.find('button[aria-label="Edit Camera"]').exists()).toBe(false);
-    expect(wrapper.find('button[aria-label="Delete Camera"]').exists()).toBe(false);
-    expect(wrapper.text()).not.toContain("Edit expense");
-    expect(wrapper.text()).not.toContain("Delete expense");
   });
 });

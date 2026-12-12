@@ -205,7 +205,7 @@ function submit() {
         <button type="button" :disabled="isSubmitting" @click="emit('close')">Close</button>
       </header>
 
-      <form class="app-form" novalidate @submit.prevent="submit">
+      <form class="l-stack app-form" novalidate @submit.prevent="submit">
         <label>
           <span>Amount paid</span>
           <input
@@ -246,14 +246,14 @@ function submit() {
           <div>
             <dt>From savings</dt>
             <dd>
-              {{ formatCents(preview.fromSavingsCents) }}
+              {{ formatCents(preview.fromSavings) }}
             </dd>
           </div>
 
           <div>
             <dt>From daily budget</dt>
             <dd>
-              {{ formatCents(preview.budgetImpactCents) }}
+              {{ formatCents(preview.fromAllowance) }}
             </dd>
           </div>
         </dl>
@@ -280,7 +280,7 @@ function submit() {
           {{ error }}
         </p>
 
-        <div class="actions">
+        <div class="l-actions">
           <button type="button" :disabled="isSubmitting" @click="emit('close')">Cancel</button>
 
           <button

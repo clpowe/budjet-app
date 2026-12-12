@@ -167,7 +167,7 @@ const shareInvite = async () => {
             <output>{{ inviteCode }}</output>
           </div>
 
-          <div class="actions">
+          <div class="l-actions">
             <button type="button" @click="copyInviteCode">Copy code</button>
 
             <button type="button" @click="shareInvite">Share invite</button>

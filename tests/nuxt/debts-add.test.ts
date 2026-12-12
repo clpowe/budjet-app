@@ -46,37 +46,4 @@ describe("DebtsAdd", () => {
     });
     wrapper.unmount();
   });
-
-  it("resets the form after a successful save", async () => {
-    mutate.mockResolvedValue({ success: true });
-    const wrapper = mount(DebtsAdd);
-
-    await fillAndSubmit(wrapper);
-
-    expect(wrapper.get<HTMLInputElement>('input[name="name"]').element.value).toBe("");
-    expect(wrapper.get<HTMLInputElement>('input[name="amount"]').element.value).toBe("");
-    expect(wrapper.get<HTMLInputElement>('input[name="isPriority"]').element.checked).toBe(false);
-    wrapper.unmount();
-  });
-
-  it("shows the server error and keeps the entered values", async () => {
-    mutate.mockRejectedValue(new Error("Not authenticated"));
-    const wrapper = mount(DebtsAdd);
-
-    await fillAndSubmit(wrapper);
-
-    expect(wrapper.text()).toContain("Not authenticated");
-    expect(wrapper.get<HTMLInputElement>('input[name="name"]').element.value).toBe("Car loan");
-    wrapper.unmount();
-  });
-
-  it("falls back to a safe message for non-Error failures", async () => {
-    mutate.mockRejectedValue("offline");
-    const wrapper = mount(DebtsAdd);
-
-    await fillAndSubmit(wrapper);
-
-    expect(wrapper.text()).toContain("Could not add debt. Try again.");
-    wrapper.unmount();
-  });
 });

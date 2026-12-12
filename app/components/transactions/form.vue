@@ -117,7 +117,7 @@ watch(
 </script>
 
 <template>
-  <form class="app-form" novalidate @submit.prevent="form.handleSubmit">
+  <form class="l-stack app-form" novalidate @submit.prevent="form.handleSubmit">
     <form.Field
       name="name"
       :validators="{

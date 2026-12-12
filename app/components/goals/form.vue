@@ -130,7 +130,7 @@ function handleSubmit() {
 </script>
 
 <template>
-  <form class="app-form" novalidate @submit.prevent="handleSubmit">
+  <form class="l-stack app-form" novalidate @submit.prevent="handleSubmit">
     <form.Field
       name="name"
       :validators="{

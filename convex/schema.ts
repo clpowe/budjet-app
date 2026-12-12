@@ -21,7 +21,10 @@ export default defineSchema({
     timeZone: v.string(),
     pendingTimeZone: v.optional(v.string()),
     pendingTimeZoneEffectiveAt: v.optional(v.number()),
+    /** Deprecated: unset by `migrations.unsetSavingsStart`; delete once it has run everywhere. */
     savingsStartLocalDate: v.optional(v.string()),
+    /** Last closed local date whose leftover offer was answered (moved or carried over). */
+    leftoverDecidedThroughLocalDate: v.optional(v.string()),
     createdAt: v.number(),
   }).index("by_invite_code", ["inviteCode"]),
 
@@ -87,6 +90,22 @@ export default defineSchema({
     totalSpentCents: v.int64(),
     spentFromSavingsCents: v.int64(),
     updatedAt: v.number(),
+  }).index("by_household_and_local_date", ["householdId", "localDate"]),
+
+  /**
+   * The savings ledger. Savings change only through these rows and goal purchases paid
+   * from savings; the balance never goes below zero.
+   */
+  savingsTransfers: defineTable({
+    householdId: v.id("households"),
+    kind: v.union(v.literal("deposit"), v.literal("withdrawal"), v.literal("budgetLeftover")),
+    name: v.string(),
+    notes: v.string(),
+    /** Positive; `kind` gives the direction. */
+    amountCents: v.int64(),
+    /** Household-local YYYY-MM-DD; not in the future. For `budgetLeftover`, the day it came from. */
+    localDate: v.string(),
+    createdBy: v.id("users"),
   }).index("by_household_and_local_date", ["householdId", "localDate"]),
 
   chatMessages: defineTable({

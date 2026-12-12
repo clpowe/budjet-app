@@ -10,8 +10,6 @@ const props = defineProps<{
   remove: (id: Expense["_id"]) => unknown;
 }>();
 
-const editDialogs = ref<HTMLDialogElement[]>([]);
-
 const features = tableFeatures({});
 const columnHelper = createColumnHelper<typeof features, Expense>();
 const columns = columnHelper.columns([
@@ -41,7 +39,7 @@ const table = useTable({
 function formatPurchaseFunding(expense: Expense) {
   const total = expense.amountCents;
   const savings = expense.fromSavingsCents ?? 0n;
-  return `${formatCents(total)} total · ${formatCents(savings)} from savings · ${formatCents(total - savings)} budget impact`;
+  return `${formatCents(total)} total · ${formatCents(savings)} from savings · ${formatCents(total - savings)} from allowance`;
 }
 
 function onDelete(item: Expense) {
@@ -50,14 +48,6 @@ function onDelete(item: Expense) {
   if (!confirmed) return;
 
   props.remove(item._id);
-}
-
-function openEditDialog(id: string) {
-  editDialogs.value.find((element) => element?.id === id)?.showModal();
-}
-
-function closeEditDialog(id: string) {
-  editDialogs.value.find((element) => element?.id === id)?.close();
 }
 
 function onExpenseUpdated(id: string) {
@@ -90,29 +80,25 @@ function onExpenseUpdated(id: string) {
                 Goal purchase
               </template>
               <template v-else-if="cell.column.id === 'actions'">
-                <div class="actions">
-                  <button
-                    type="button"
-                    :aria-label="`Edit ${row.original.name}`"
-                    @click="openEditDialog(row.id)"
-                  >
-                    Edit
-                  </button>
-                  <button
-                    type="button"
-                    :aria-label="`Delete ${row.original.name}`"
-                    @click="onDelete(row.original)"
-                  >
-                    Delete
-                  </button>
-                </div>
-                <dialog :id="row.id" ref="editDialogs">
-                  <header class="l-cluster l-split">
-                    <h2>Edit {{ row.original.name }}</h2>
-                    <form method="dialog"><button type="submit">Close</button></form>
-                  </header>
-                  <lazy-expenses-edit :expense="row.original" @updated="onExpenseUpdated" />
-                </dialog>
+                <AppDialog :id="row.id" :title="`Edit ${row.original.name}`">
+                  <template #trigger="{ open }">
+                    <div class="l-actions">
+                      <button type="button" :aria-label="`Edit ${row.original.name}`" @click="open">
+                        Edit
+                      </button>
+                      <button
+                        type="button"
+                        :aria-label="`Delete ${row.original.name}`"
+                        @click="onDelete(row.original)"
+                      >
+                        Delete
+                      </button>
+                    </div>
+                  </template>
+                  <template #default="{ close }">
+                    <LazyExpensesEdit :expense="row.original" @updated="close" />
+                  </template>
+                </AppDialog>
               </template>
               <FlexRender v-else :cell="cell" />
             </td>

@@ -19,7 +19,7 @@ export default {
   experimental: {
     viteEnvironmentApi: true,
   },
-  modules: ["convex-nuxt", "nitro-cloudflare-dev", "@vueuse/nuxt"],
+  modules: ["convex-nuxt", "nitro-cloudflare-dev", "@vueuse/nuxt", "@ui-sdk/vue"],
 
   alias: {
     "@generated": fileURLToPath(new URL("./convex/_generated/", import.meta.url)),

@@ -9,6 +9,7 @@ export type ChatPanelMessage = {
 
 const props = defineProps<{
   messages: ChatPanelMessage[];
+  title?: string;
   status: "loading" | "ready" | "error";
   sending: boolean;
   errorMessage?: string;
@@ -86,7 +87,7 @@ defineExpose({ scrollToBottom });
 <template>
   <section class="chat-panel" :aria-labelledby="`${id}-title`">
     <header class="chat-panel-header">
-      <h2 :id="`${id}-title`">Household chat</h2>
+      <h2 :id="`${id}-title`">{{ title ?? "Household chat" }}</h2>
       <slot name="header" />
     </header>
 

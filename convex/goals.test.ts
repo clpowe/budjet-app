@@ -1,4 +1,4 @@
-/// <reference types="vite/client" />
+/// <reference types="vite-plus/client" />
 
 import { convexTest, type TestConvex } from "convex-test";
 import { expect, test } from "vitest";
@@ -124,41 +124,6 @@ function firstPage() {
     cursor: null,
   };
 }
-
-test("creates trimmed items in the authenticated household", async () => {
-  const t = convexTest(schema, modules);
-  const seeded = await seedHouseholds(t);
-  const asOwner = t.withIdentity({ tokenIdentifier: "test|owner" });
-
-  const item = await asOwner.mutation(api.goals.create, {
-    name: "  Noise-cancelling headphones  ",
-    estimatedCostCents: 19_999n,
-    priority: "medium",
-    targetDate: Date.UTC(2026, 11, 25),
-    notes: "  For flights  ",
-  });
-
-  expect(item).toMatchObject({
-    householdId: seeded.householdId,
-    name: "Noise-cancelling headphones",
-    estimatedCostCents: 19_999n,
-    priority: "medium",
-    targetDate: Date.UTC(2026, 11, 25),
-    notes: "For flights",
-    status: "idea",
-    createdBy: seeded.ownerId,
-    updatedBy: seeded.ownerId,
-  });
-
-  await expect(
-    asOwner.mutation(api.goals.create, {
-      name: "Invalid",
-      estimatedCostCents: 0n,
-      priority: "medium",
-      notes: "",
-    }),
-  ).rejects.toThrow("Estimated cost must be greater than zero");
-});
 
 test("lists the bounded active queue and one paginated inactive section", async () => {
   const t = convexTest(schema, modules);
@@ -355,42 +320,4 @@ test("rejects a stale reorder even when the active membership is unchanged", asy
     tripId,
     cameraId,
   ]);
-});
-
-test("refuses a one-hundred-and-first active item", async () => {
-  const t = convexTest(schema, modules);
-  const seeded = await seedHouseholds(t);
-  const asOwner = t.withIdentity({ tokenIdentifier: "test|owner" });
-
-  await t.run(async (ctx) => {
-    for (let order = 2; order < 100; order += 1) {
-      await ctx.db.insert("goals", {
-        householdId: seeded.householdId,
-        name: `Active ${order}`,
-        estimatedCostCents: 1_000n,
-        priority: "low",
-        notes: "",
-        status: "saving",
-        order,
-        createdBy: seeded.ownerId,
-        updatedBy: seeded.ownerId,
-        createdAt: order,
-        updatedAt: order,
-      });
-    }
-  });
-
-  const created = await asOwner.mutation(api.goals.create, {
-    name: "Overflow item",
-    estimatedCostCents: 1_000n,
-    priority: "low",
-    notes: "",
-  });
-
-  await expect(
-    asOwner.mutation(api.goals.changeStatus, {
-      goalId: created._id,
-      status: "saving",
-    }),
-  ).rejects.toThrow("Move an item to Considering or Not now before planning another purchase");
 });

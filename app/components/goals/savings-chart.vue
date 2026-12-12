@@ -12,7 +12,7 @@ import type { SavingsHistoryPoint } from "../../../shared/utils/savings";
 const props = defineProps<{
   /** End-of-day balances for closed days, oldest first. Today is not included. */
   points: readonly SavingsHistoryPoint[];
-  availableCents: bigint;
+  available: bigint;
 }>();
 
 type Row = { index: number; localDate: string; label: string; balance: number };
@@ -32,7 +32,7 @@ const rows = computed<Row[]>(() =>
     index,
     localDate: point.localDate,
     label: formatDay(point.localDate),
-    balance: Number(point.balanceCents) / 100,
+    balance: Number(point.balance) / 100,
   })),
 );
 
@@ -147,24 +147,24 @@ const definition = computed(() => {
     <header class="l-cluster l-split">
       <div>
         <h2 id="savings-chart-heading">Savings balance at day end</h2>
-        <p>Each point is the balance once that day closed. Below the line is a shortfall.</p>
+        <p>Each point is the balance once that day closed.</p>
       </div>
 
       <dl>
         <div>
           <dt>Available now</dt>
-          <dd>{{ formatCents(availableCents) }}</dd>
+          <dd>{{ formatCents(available) }}</dd>
         </div>
       </dl>
     </header>
 
     <p v-if="points.length === 0" data-test="savings-chart-empty">
-      Your savings history appears after the first full day of saving.
+      Your savings history appears the day after money first goes into savings.
     </p>
 
     <template v-else>
       <p data-test="savings-chart-latest">
-        {{ formatDay(latest!.localDate) }}: {{ formatCents(latest!.balanceCents) }}
+        {{ formatDay(latest!.localDate) }}: {{ formatCents(latest!.balance) }}
       </p>
 
       <div class="chart">

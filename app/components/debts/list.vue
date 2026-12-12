@@ -13,7 +13,6 @@ type DragEvent = {
 // biome-ignore lint/correctness/noUnusedVariables: used by template click handler
 const { debts, update, remove, reorder } = useDebts();
 
-const editDialogs = ref<HTMLDialogElement[]>([]);
 const localDebts = ref<Debt[]>([]);
 const latestServerDebts = ref<Debt[]>([]);
 const hasServerSnapshot = ref(false);
@@ -184,20 +183,6 @@ async function onPriorityToggle(id: Id<"debts">, value: boolean) {
   await update({ id, isPriority: value });
 }
 
-function closeDialog(id: Id<"debts">) {
-  editDialogs.value.find((element) => element?.id === id)?.close();
-}
-
-function openDialog(id: Id<"debts">) {
-  editDialogs.value.find((element) => element?.id === id)?.showModal();
-}
-
-// biome-ignore lint/correctness/noUnusedVariables: used by template click handler
-function onEditSaved(id: Id<"debts">) {
-  if (!id) return;
-  closeDialog(id);
-}
-
 // biome-ignore lint/correctness/noUnusedVariables: used by template click handler
 function onDelete(id: Id<"debts">) {
   remove({ id });
@@ -279,29 +264,29 @@ function onDelete(id: Id<"debts">) {
                 </button>
               </template>
               <template v-else-if="cell.column.id === 'actions'">
-                <div class="actions">
-                  <button
-                    type="button"
-                    :aria-label="`Edit ${row.original.creditor}`"
-                    @click="openDialog(row.original._id)"
-                  >
-                    Edit
-                  </button>
-                  <button
-                    type="button"
-                    :aria-label="`Delete ${row.original.creditor}`"
-                    @click="onDelete(row.original._id)"
-                  >
-                    Delete
-                  </button>
-                </div>
-                <dialog :id="row.id" ref="editDialogs">
-                  <header class="l-cluster l-split">
-                    <h2>Edit {{ row.original.creditor }}</h2>
-                    <form method="dialog"><button type="submit">Close</button></form>
-                  </header>
-                  <lazy-debts-edit :debt="row.original" @updated="onEditSaved" />
-                </dialog>
+                <AppDialog :id="row.id" :title="`Edit ${row.original.creditor}`">
+                  <template #trigger="{ open }">
+                    <div class="l-actions">
+                      <button
+                        type="button"
+                        :aria-label="`Edit ${row.original.creditor}`"
+                        @click="open"
+                      >
+                        Edit
+                      </button>
+                      <button
+                        type="button"
+                        :aria-label="`Delete ${row.original.creditor}`"
+                        @click="onDelete(row.original._id)"
+                      >
+                        Delete
+                      </button>
+                    </div>
+                  </template>
+                  <template #default="{ close }">
+                    <LazyDebtsEdit :debt="row.original" @updated="close" />
+                  </template>
+                </AppDialog>
               </template>
               <FlexRender v-else :cell="cell" />
             </td>

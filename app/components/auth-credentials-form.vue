@@ -87,7 +87,7 @@ const form = useForm({
         </p>
       </header>
 
-      <form class="app-form" novalidate @submit.prevent.stop="form.handleSubmit">
+      <form class="l-stack app-form" novalidate @submit.prevent.stop="form.handleSubmit">
         <form.Field
           v-if="isSignUp"
           name="name"

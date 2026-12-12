@@ -76,16 +76,20 @@ function useSavingsClock() {
     });
   }
 
-  return now;
+  return { now, today: computed(() => getLocalDateKey(now.value, timeZone.value)) };
 }
 
 /** Days of savings history shown on the Goals page. */
 export const SAVINGS_HISTORY_DAYS = 90;
 
 export function useGoalList() {
-  const now = useSavingsClock();
+  const { now, today } = useSavingsClock();
 
-  const { data: activeResult, isPending: isActivePending } = useConvexQuery(api.goals.list, {});
+  const {
+    data: activeResult,
+    isPending: isActivePending,
+    error: activeError,
+  } = useConvexQuery(api.goals.list, {});
 
   const convex = useConvexClient();
   const history = {
@@ -94,7 +98,11 @@ export function useGoalList() {
     purchased: useGoalSection(convex, "purchased"),
   };
 
-  const { data: summary, isPending: isSummaryPending } = useConvexQuery(
+  const {
+    data: summary,
+    isPending: isSummaryPending,
+    error: summaryError,
+  } = useConvexQuery(
     api.savings.getSummary,
     computed(() => ({ now: now.value })),
   );
@@ -119,6 +127,8 @@ export function useGoalList() {
     summary,
     savingsHistory,
     isLoading,
+    today,
+    error: computed(() => activeError.value ?? summaryError.value),
     createItem: useGoalAction(api.goals.create, "Could not create this goal. Try again."),
     updateItem: useGoalAction(api.goals.update, "Could not update this goal. Try again."),
     changeStatus: useGoalAction(

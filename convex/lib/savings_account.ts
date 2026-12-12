@@ -1,15 +1,9 @@
-import {
-  addLocalDays,
-  getLocalDateKey,
-  getLocalDayBounds,
-  getNextLocalDate,
-} from "../../shared/utils/local-date.ts";
+import { addLocalDays, getLocalDateKey, getLocalDayBounds } from "../../shared/utils/local-date.ts";
 import { calculatePurchaseFunding } from "../../shared/utils/goal-allocation";
 import { assertPositiveCents } from "../../shared/utils/money-cents";
 import {
-  calculateSavings,
   calculateSavingsHistory,
-  type Savings,
+  signedTransferCents,
   type SavingsHistoryPoint,
 } from "../../shared/utils/savings";
 import type { Doc, Id } from "../_generated/dataModel";
@@ -18,81 +12,123 @@ import { getEffectiveTimeZone } from "../households";
 import { applyExpenseDelta, toExpenseFacts } from "./daily_budget_totals";
 
 /*
- * Savings are never stored. They are calculated on read from the household's
- * allowance, the day savings started, and the daily spending totals:
+ * Savings are a separate pool, read from the ledger:
  *
- *   closed days  = savingsStartLocalDate .. yesterday (empty days earn the allowance)
- *   position     = closed days x allowance - spending on those days - savings used today
+ *   balance = Σ savingsTransfers (deposits and moved leftover in, withdrawals out)
+ *             − Σ dailyBudgetTotals.spentFromSavingsCents (goal purchases paid from savings)
  *
- * Writes only record expenses and keep the daily totals in step.
+ * Nothing is stored as a balance. Every write that can lower savings re-reads the
+ * balance afterwards and throws if it went below zero, rolling the mutation back.
  */
 
 type DatabaseCtx = MutationCtx | QueryCtx;
 
+export const SAVINGS_FLOOR_ERROR = "Savings can't go below $0";
+
 export type PurchaseFunding = {
-  fromSavingsCents: bigint;
-  budgetImpactCents: bigint;
+  fromSavings: bigint;
+  fromAllowance: bigint;
 };
-
-function fundPurchase(amountCents: bigint, availableSavingsCents: bigint): PurchaseFunding {
-  const { fromSavingsCents, fromDailyBudgetCents } = calculatePurchaseFunding(
-    amountCents,
-    availableSavingsCents,
-  );
-
-  return { fromSavingsCents, budgetImpactCents: fromDailyBudgetCents };
-}
 
 // ---------------------------------------------------------------------------
 // Reads
 // ---------------------------------------------------------------------------
 
-export type SavingsSnapshot = Savings & {
-  timeZone: string;
-  /** Household-local today. */
-  localDate: string;
-  dailyAllowanceCents: bigint;
-  firstEligibleLocalDate: string | undefined;
-  /** Spending charged to today's daily budget (not paid from savings). */
-  budgetImpactExpenseCents: bigint;
-};
-
-async function loadTotals(ctx: DatabaseCtx, householdId: Id<"households">, localDate: string) {
-  return await ctx.db
-    .query("dailyBudgetTotals")
-    .withIndex("by_household_and_local_date", (q) =>
-      q.eq("householdId", householdId).eq("localDate", localDate),
-    )
-    .unique();
-}
-
-async function sumSpentCents(
+async function sumTransfers(
   ctx: DatabaseCtx,
   householdId: Id<"households">,
-  startInclusive: string,
-  endExclusive: string,
+  endExclusive?: string,
 ): Promise<bigint> {
   let totalCents = 0n;
 
-  for await (const rollup of ctx.db
-    .query("dailyBudgetTotals")
+  for await (const transfer of ctx.db
+    .query("savingsTransfers")
     .withIndex("by_household_and_local_date", (q) =>
-      q
-        .eq("householdId", householdId)
-        .gte("localDate", startInclusive)
-        .lt("localDate", endExclusive),
+      endExclusive === undefined
+        ? q.eq("householdId", householdId)
+        : q.eq("householdId", householdId).lt("localDate", endExclusive),
     )) {
-    totalCents += rollup.totalSpentCents;
+    totalCents += signedTransferCents(transfer.kind, transfer.amountCents);
   }
 
   return totalCents;
 }
 
+async function sumSpentFromSavings(
+  ctx: DatabaseCtx,
+  householdId: Id<"households">,
+  endExclusive?: string,
+): Promise<bigint> {
+  let totalCents = 0n;
+
+  for await (const totals of ctx.db
+    .query("dailyBudgetTotals")
+    .withIndex("by_household_and_local_date", (q) =>
+      endExclusive === undefined
+        ? q.eq("householdId", householdId)
+        : q.eq("householdId", householdId).lt("localDate", endExclusive),
+    )) {
+    totalCents += totals.spentFromSavingsCents;
+  }
+
+  return totalCents;
+}
+
+/** The household's savings balance from the whole ledger. */
+export async function readSavingsBalance(
+  ctx: DatabaseCtx,
+  householdId: Id<"households">,
+): Promise<bigint> {
+  const [transferredCents, spentCents] = await Promise.all([
+    sumTransfers(ctx, householdId),
+    sumSpentFromSavings(ctx, householdId),
+  ]);
+
+  return transferredCents - spentCents;
+}
+
+/** Throws (rolling back the mutation) if savings ended up below zero. */
+export async function assertSavingsNotNegative(
+  ctx: MutationCtx,
+  householdId: Id<"households">,
+): Promise<void> {
+  if ((await readSavingsBalance(ctx, householdId)) < 0n) {
+    throw new Error(SAVINGS_FLOOR_ERROR);
+  }
+}
+
+export type SavingsSnapshot = {
+  balance: bigint;
+  timeZone: string;
+  /** Household-local today. */
+  localDate: string;
+};
+
+/**
+ * Savings at `now`. Read-only. Pass `excluding` to see the balance as if that
+ * expense's savings funding had never been taken.
+ */
+export async function getSavingsSnapshot(
+  ctx: DatabaseCtx,
+  household: Doc<"households">,
+  now: number,
+  { excluding }: { excluding?: { fromSavingsCents: bigint } } = {},
+): Promise<SavingsSnapshot> {
+  const timeZone = getEffectiveTimeZone(household, now);
+  const balance = await readSavingsBalance(ctx, household._id);
+
+  return {
+    balance: balance + (excluding?.fromSavingsCents ?? 0n),
+    timeZone,
+    localDate: getLocalDateKey(now, timeZone),
+  };
+}
+
 export const MAX_SAVINGS_HISTORY_DAYS = 366;
 
 /**
- * Savings balance at the end of each closed day in the `days` before today.
- * Read-only; uses the current allowance for every day, like the live snapshot.
+ * Savings balance at the end of each closed day in the `days` before today,
+ * starting from the first transfer. Read-only.
  */
 export async function listSavingsHistory(
   ctx: DatabaseCtx,
@@ -104,17 +140,23 @@ export async function listSavingsHistory(
     throw new Error(`History must cover 1 to ${MAX_SAVINGS_HISTORY_DAYS} days`);
   }
 
-  const firstEligibleLocalDate = household.savingsStartLocalDate;
-  if (firstEligibleLocalDate === undefined) return [];
-
   const todayLocalDate = getLocalDateKey(now, getEffectiveTimeZone(household, now));
+  const firstTransfer = await ctx.db
+    .query("savingsTransfers")
+    .withIndex("by_household_and_local_date", (q) => q.eq("householdId", household._id))
+    .first();
+
+  // Savings can only be spent after money was put in, so nothing happens before the first transfer.
+  if (!firstTransfer) return [];
+
   const windowStart = addLocalDays(todayLocalDate, -days);
   const startLocalDate =
-    windowStart > firstEligibleLocalDate ? windowStart : firstEligibleLocalDate;
+    windowStart > firstTransfer.localDate ? windowStart : firstTransfer.localDate;
   if (startLocalDate >= todayLocalDate) return [];
 
-  const [spentBeforeStartCents, totals] = await Promise.all([
-    sumSpentCents(ctx, household._id, firstEligibleLocalDate, startLocalDate),
+  const [transferredBeforeCents, spentBeforeCents, totals] = await Promise.all([
+    sumTransfers(ctx, household._id, startLocalDate),
+    sumSpentFromSavings(ctx, household._id, startLocalDate),
     ctx.db
       .query("dailyBudgetTotals")
       .withIndex("by_household_and_local_date", (q) =>
@@ -126,201 +168,139 @@ export async function listSavingsHistory(
       .take(MAX_SAVINGS_HISTORY_DAYS),
   ]);
 
-  return calculateSavingsHistory({
-    allowanceCents: household.allowanceCents,
-    firstEligibleLocalDate,
-    todayLocalDate,
-    startLocalDate,
-    spentBeforeStartCents,
-    dailySpentCents: new Map(totals.map((total) => [total.localDate, total.totalSpentCents])),
-  });
-}
+  const dailyChangeCents = new Map<string, bigint>();
+  const addChange = (localDate: string, cents: bigint) =>
+    dailyChangeCents.set(localDate, (dailyChangeCents.get(localDate) ?? 0n) + cents);
 
-/**
- * Live view of the savings at `now`. Read-only. Pass `excluding` to see the
- * savings as if that expense had never been recorded.
- */
-export async function getSavingsSnapshot(
-  ctx: DatabaseCtx,
-  household: Doc<"households">,
-  now: number,
-  {
-    excluding,
-  }: { excluding?: { localDate: string; amountCents: bigint; fromSavingsCents: bigint } } = {},
-): Promise<SavingsSnapshot> {
-  const dailyAllowanceCents = household.allowanceCents;
-  const timeZone = getEffectiveTimeZone(household, now);
-  const localDate = getLocalDateKey(now, timeZone);
-  const firstEligibleLocalDate = household.savingsStartLocalDate;
-  const hasClosedDays = firstEligibleLocalDate !== undefined && firstEligibleLocalDate < localDate;
-
-  const [closedSpentCents, todayRollup] = await Promise.all([
-    hasClosedDays
-      ? sumSpentCents(ctx, household._id, firstEligibleLocalDate, localDate)
-      : Promise.resolve(0n),
-    loadTotals(ctx, household._id, localDate),
-  ]);
-
-  let closedSpent = closedSpentCents;
-  let todaySpent = todayRollup?.totalSpentCents ?? 0n;
-  let todayFromSavings = todayRollup?.spentFromSavingsCents ?? 0n;
-
-  if (excluding) {
-    if (excluding.localDate === localDate) {
-      todaySpent -= excluding.amountCents;
-      todayFromSavings -= excluding.fromSavingsCents;
-    } else if (
-      hasClosedDays &&
-      excluding.localDate >= firstEligibleLocalDate &&
-      excluding.localDate < localDate
-    ) {
-      closedSpent -= excluding.amountCents;
-    }
-  }
-
-  return {
-    ...calculateSavings({
-      allowanceCents: dailyAllowanceCents,
-      firstEligibleLocalDate,
-      todayLocalDate: localDate,
-      closedSpentCents: closedSpent,
-      today: { totalSpentCents: todaySpent, spentFromSavingsCents: todayFromSavings },
-    }),
-    timeZone,
-    localDate,
-    dailyAllowanceCents,
-    firstEligibleLocalDate,
-    budgetImpactExpenseCents: todaySpent - todayFromSavings,
-  };
-}
-
-/** Savings can only pay for a purchase dated on or after the day savings started. */
-function fundableSavingsCents(snapshot: SavingsSnapshot, purchaseLocalDate: string): bigint {
-  return snapshot.firstEligibleLocalDate !== undefined &&
-    purchaseLocalDate >= snapshot.firstEligibleLocalDate
-    ? snapshot.availableCents
-    : 0n;
-}
-
-const MAX_RANGE_DAYS = 31;
-
-function assertOneRowPerDay(rows: readonly { localDate: string }[], label: string): void {
-  if (rows.length > MAX_RANGE_DAYS) {
-    throw new Error(`${label} exceed the monthly invariant`);
-  }
-
-  const localDates = new Set<string>();
-
-  for (const row of rows) {
-    if (localDates.has(row.localDate)) {
-      throw new Error(`${label} contain duplicate local dates`);
-    }
-
-    localDates.add(row.localDate);
-  }
-}
-
-/** Daily budget rollups in a local-date range of at most 31 days (a month to date). */
-export async function listSavingsActivity(
-  ctx: DatabaseCtx,
-  householdId: Id<"households">,
-  {
-    startLocalDate,
-    endExclusiveLocalDate,
-  }: { startLocalDate: string; endExclusiveLocalDate: string },
-): Promise<{ rollups: Doc<"dailyBudgetTotals">[] }> {
-  const rollups = await ctx.db
-    .query("dailyBudgetTotals")
+  for await (const transfer of ctx.db
+    .query("savingsTransfers")
     .withIndex("by_household_and_local_date", (q) =>
       q
-        .eq("householdId", householdId)
+        .eq("householdId", household._id)
         .gte("localDate", startLocalDate)
-        .lt("localDate", endExclusiveLocalDate),
-    )
-    .take(MAX_RANGE_DAYS + 1);
-
-  assertOneRowPerDay(rollups, "Daily budget rollups");
-
-  return { rollups };
-}
-
-/**
- * Sum of the positive daily contributions for the closed eligible days in a
- * local-date range: each adds `max(0, allowance - budget impact)`. A closed
- * day without a rollup had no spending and adds the full allowance.
- */
-export function sumClosedPositiveContributions({
-  rollups,
-  allowanceCents,
-  firstEligibleLocalDate,
-  todayLocalDate,
-  startLocalDate,
-  endExclusiveLocalDate,
-  timeZone,
-}: {
-  rollups: readonly Pick<
-    Doc<"dailyBudgetTotals">,
-    "localDate" | "totalSpentCents" | "spentFromSavingsCents"
-  >[];
-  allowanceCents: bigint;
-  firstEligibleLocalDate: string | undefined;
-  todayLocalDate: string;
-  startLocalDate: string;
-  endExclusiveLocalDate: string;
-  timeZone: string;
-}): bigint {
-  if (firstEligibleLocalDate === undefined) {
-    return 0n;
+        .lt("localDate", todayLocalDate),
+    )) {
+    addChange(transfer.localDate, signedTransferCents(transfer.kind, transfer.amountCents));
+  }
+  for (const total of totals) {
+    addChange(total.localDate, -total.spentFromSavingsCents);
   }
 
-  const budgetImpactByDate = new Map(
-    rollups.map((rollup) => [
-      rollup.localDate,
-      rollup.totalSpentCents - rollup.spentFromSavingsCents,
-    ]),
-  );
-  const endLocalDate =
-    endExclusiveLocalDate < todayLocalDate ? endExclusiveLocalDate : todayLocalDate;
-  let localDate = startLocalDate > firstEligibleLocalDate ? startLocalDate : firstEligibleLocalDate;
-  let totalCents = 0n;
-  let dayCount = 0;
-
-  while (localDate < endLocalDate) {
-    if (dayCount >= MAX_RANGE_DAYS) {
-      throw new Error("Closed contribution range exceeds the monthly invariant");
-    }
-
-    const contributionCents = allowanceCents - (budgetImpactByDate.get(localDate) ?? 0n);
-
-    if (contributionCents > 0n) {
-      totalCents += contributionCents;
-    }
-
-    localDate = getNextLocalDate(localDate, timeZone);
-    dayCount += 1;
-  }
-
-  return totalCents;
+  return calculateSavingsHistory({
+    startLocalDate,
+    todayLocalDate,
+    balanceBeforeStartCents: transferredBeforeCents - spentBeforeCents,
+    dailyChangeCents,
+  });
 }
 
 // ---------------------------------------------------------------------------
-// Activation
+// Transfers
 // ---------------------------------------------------------------------------
 
-/** Starts the household's savings the day after the first goal is planned. Idempotent. */
-export async function activateSavings(
-  ctx: MutationCtx,
-  { household, now }: { household: Doc<"households">; now: number },
-): Promise<void> {
-  if (household.savingsStartLocalDate !== undefined) {
-    return;
-  }
+export type ManualTransferKind = "deposit" | "withdrawal";
+
+export type TransferFields = {
+  name: string;
+  notes: string;
+  amountCents: bigint;
+  localDate: string;
+};
+
+const TRANSFER_LABELS: Record<Doc<"savingsTransfers">["kind"], string> = {
+  deposit: "Deposit",
+  withdrawal: "Withdrawal",
+  budgetLeftover: "Leftover move",
+};
+
+function assertTransferFields(
+  kind: Doc<"savingsTransfers">["kind"],
+  fields: TransferFields,
+  household: Doc<"households">,
+  now: number,
+): void {
+  const label = TRANSFER_LABELS[kind];
+  assertPositiveCents(fields.amountCents, `${label} amount`);
 
   const timeZone = getEffectiveTimeZone(household, now);
+  // Validation only: throws on a malformed date or an invalid time zone.
+  getLocalDayBounds(fields.localDate, timeZone);
 
-  await ctx.db.patch(household._id, {
-    savingsStartLocalDate: getNextLocalDate(getLocalDateKey(now, timeZone), timeZone),
+  if (fields.localDate > getLocalDateKey(now, timeZone)) {
+    throw new Error(`${label} date cannot be in the future`);
+  }
+}
+
+/** Records money added to or taken from savings by hand. A withdrawal cannot overdraw savings. */
+export async function addTransfer(
+  ctx: MutationCtx,
+  {
+    household,
+    userId,
+    kind,
+    fields,
+    now,
+  }: {
+    household: Doc<"households">;
+    userId: Id<"users">;
+    kind: Doc<"savingsTransfers">["kind"];
+    fields: TransferFields;
+    now: number;
+  },
+): Promise<Id<"savingsTransfers">> {
+  assertTransferFields(kind, fields, household, now);
+
+  const transferId = await ctx.db.insert("savingsTransfers", {
+    householdId: household._id,
+    kind,
+    name: fields.name,
+    notes: fields.notes,
+    amountCents: fields.amountCents,
+    localDate: fields.localDate,
+    createdBy: userId,
   });
+
+  if (kind === "withdrawal") await assertSavingsNotNegative(ctx, household._id);
+
+  return transferId;
+}
+
+export async function editTransfer(
+  ctx: MutationCtx,
+  {
+    household,
+    transfer,
+    fields,
+    now,
+  }: {
+    household: Doc<"households">;
+    transfer: Doc<"savingsTransfers">;
+    fields: TransferFields;
+    now: number;
+  },
+): Promise<void> {
+  if (transfer.kind === "budgetLeftover") {
+    throw new Error("Leftover moved to savings can only be removed");
+  }
+
+  assertTransferFields(transfer.kind, fields, household, now);
+
+  await ctx.db.patch("savingsTransfers", transfer._id, {
+    name: fields.name,
+    notes: fields.notes,
+    amountCents: fields.amountCents,
+    localDate: fields.localDate,
+  });
+  await assertSavingsNotNegative(ctx, household._id);
+}
+
+/** Removes a transfer. Removing money that has already been used is refused. */
+export async function removeTransfer(
+  ctx: MutationCtx,
+  { household, transfer }: { household: Doc<"households">; transfer: Doc<"savingsTransfers"> },
+): Promise<void> {
+  await ctx.db.delete("savingsTransfers", transfer._id);
+  await assertSavingsNotNegative(ctx, household._id);
 }
 
 // ---------------------------------------------------------------------------
@@ -328,8 +308,8 @@ export async function activateSavings(
 // ---------------------------------------------------------------------------
 
 /**
- * Records a purchase of a goal being saved for: inserts the linked expense, funds it
- * from savings first, and books it against `localDate`.
+ * Records a purchase of a goal being saved for: inserts the linked expense, pays
+ * from savings first (up to the balance), and books it against `localDate`.
  */
 export async function recordPurchase(
   ctx: MutationCtx,
@@ -357,8 +337,8 @@ export async function recordPurchase(
     throw new Error("Purchase date cannot be in the future");
   }
 
-  const snapshot = await getSavingsSnapshot(ctx, household, now);
-  const funding = fundPurchase(amountCents, fundableSavingsCents(snapshot, localDate));
+  const { balance } = await getSavingsSnapshot(ctx, household, now);
+  const funding = calculatePurchaseFunding(amountCents, balance);
 
   const expenseId = await ctx.db.insert("expenses", {
     householdId: household._id,
@@ -367,12 +347,12 @@ export async function recordPurchase(
     amountCents,
     localDate,
     goalId: goal._id,
-    fromSavingsCents: funding.fromSavingsCents,
+    fromSavingsCents: funding.fromSavings,
   });
 
   await applyExpenseDelta(ctx, {
     householdId: household._id,
-    after: { localDate, amountCents, fromSavingsCents: funding.fromSavingsCents },
+    after: { localDate, amountCents, fromSavingsCents: funding.fromSavings },
     now,
   });
 
@@ -381,7 +361,7 @@ export async function recordPurchase(
 
 /**
  * Changes a purchase's amount. Funding is recomputed from the savings that
- * would be available now had the original purchase never happened.
+ * would be available now had the original purchase never taken any.
  */
 export async function correctPurchase(
   ctx: MutationCtx,
@@ -402,14 +382,11 @@ export async function correctPurchase(
 
   const before = toExpenseFacts(expense);
   const withoutPurchase = await getSavingsSnapshot(ctx, household, now, { excluding: before });
-  const funding = fundPurchase(
-    amountCents,
-    fundableSavingsCents(withoutPurchase, before.localDate),
-  );
+  const funding = calculatePurchaseFunding(amountCents, withoutPurchase.balance);
 
   await ctx.db.patch("expenses", expense._id, {
     amountCents,
-    fromSavingsCents: funding.fromSavingsCents,
+    fromSavingsCents: funding.fromSavings,
   });
   await applyExpenseDelta(ctx, {
     householdId: household._id,
@@ -417,7 +394,7 @@ export async function correctPurchase(
     after: {
       localDate: before.localDate,
       amountCents,
-      fromSavingsCents: funding.fromSavingsCents,
+      fromSavingsCents: funding.fromSavings,
     },
     now,
   });
@@ -425,7 +402,7 @@ export async function correctPurchase(
   return funding;
 }
 
-/** Removes a purchase's expense; its savings funding returns automatically. */
+/** Removes a purchase's expense; its savings funding returns to savings. */
 export async function undoPurchase(
   ctx: MutationCtx,
   {

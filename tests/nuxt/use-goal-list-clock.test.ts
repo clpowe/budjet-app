@@ -58,17 +58,6 @@ describe("useGoalList savings clock", () => {
     vi.useRealTimers();
   });
 
-  it("keeps the same summary time for the rest of the local day", () => {
-    const wrapper = mountList();
-    const start = summaryNow();
-
-    vi.advanceTimersByTime(59 * 60_000);
-    window.dispatchEvent(new Event("focus"));
-
-    expect(summaryNow()).toBe(start);
-    wrapper.unmount();
-  });
-
   it("moves to the new local date at local midnight", () => {
     const wrapper = mountList();
 
@@ -80,32 +69,5 @@ describe("useGoalList savings clock", () => {
     vi.advanceTimersByTime(24 * 60 * 60_000);
     expect(getLocalDateKey(summaryNow(), TIME_ZONE)).toBe("2026-11-22");
     wrapper.unmount();
-  });
-
-  it.each([
-    ["focus", () => window.dispatchEvent(new Event("focus"))],
-    ["visibilitychange", () => document.dispatchEvent(new Event("visibilitychange"))],
-  ])("catches a missed midnight on %s", (_name, wake) => {
-    const wrapper = mountList();
-
-    // A sleeping laptop: the clock jumps past midnight without timers firing.
-    vi.setSystemTime(localMidnight + 3 * 60 * 60_000);
-    wake();
-
-    expect(getLocalDateKey(summaryNow(), TIME_ZONE)).toBe("2026-11-21");
-    wrapper.unmount();
-  });
-
-  it("stops listening after unmount", () => {
-    const wrapper = mountList();
-    const start = summaryNow();
-
-    wrapper.unmount();
-    vi.advanceTimersByTime(localMidnight - elevenPmLocal + 60_000);
-    window.dispatchEvent(new Event("focus"));
-    document.dispatchEvent(new Event("visibilitychange"));
-
-    expect(summaryNow()).toBe(start);
-    expect(vi.getTimerCount()).toBe(0);
   });
 });

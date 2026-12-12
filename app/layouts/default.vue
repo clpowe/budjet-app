@@ -1,13 +1,22 @@
+<script setup lang="ts">
+const route = useRoute();
+const dashboard = computed(() => {
+  if (route.path === "/plan" || route.path === "/plan/") return "plan";
+  if (route.path === "/spending" || route.path === "/spending/") return "spending";
+  if (route.matched.some((record) => record.path === "/home")) return "home";
+});
+</script>
+
 <template>
-  <div class="main-layout">
-    <AppHeader />
-    <main>
+  <div class="main-layout" :class="{ 'dashboard-layout': dashboard }">
+    <AppHeader :dashboard="dashboard" />
+    <main class="main-region">
       <slot />
     </main>
   </div>
 </template>
 
-<style>
+<style scoped>
 .main-layout {
   display: grid;
   grid-template-areas: "main" "nav";
@@ -24,7 +33,22 @@
   }
 }
 
-main {
+.dashboard-layout {
+  position: relative;
+  grid-template-areas: "main" "nav";
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) auto;
+}
+
+@media (min-width: 75rem) {
+  .dashboard-layout {
+    grid-template-areas: "nav main";
+    grid-template-columns: 7rem minmax(0, 1fr);
+    grid-template-rows: 1fr;
+  }
+}
+
+.main-region {
   grid-area: main;
 }
 </style>

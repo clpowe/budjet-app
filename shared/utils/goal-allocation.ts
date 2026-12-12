@@ -39,11 +39,11 @@ export function allocateSavings<G extends GoalCost>(
 }
 
 export interface PurchaseFunding {
-  fromSavingsCents: Cents;
-  fromDailyBudgetCents: Cents;
+  fromSavings: Cents;
+  fromAllowance: Cents;
 }
 
-/** Savings pay first; whatever is left counts against the daily budget. */
+/** Savings pay first; whatever is left counts against the daily allowance. */
 export function calculatePurchaseFunding(
   amountPaidCents: Cents,
   availableSavingsCents: Cents,
@@ -51,10 +51,10 @@ export function calculatePurchaseFunding(
   assertPositiveCents(amountPaidCents, "Amount paid");
   assertNonNegativeCents(availableSavingsCents, "Available savings");
 
-  const fromSavingsCents =
+  const fromSavings =
     amountPaidCents < availableSavingsCents ? amountPaidCents : availableSavingsCents;
 
-  return { fromSavingsCents, fromDailyBudgetCents: amountPaidCents - fromSavingsCents };
+  return { fromSavings, fromAllowance: amountPaidCents - fromSavings };
 }
 
 export interface GoalLoss<G extends GoalCost> {
@@ -86,7 +86,7 @@ export function previewPurchase<G extends GoalCost>(
     allocateSavings(availableSavingsCents, goals).map((a) => [a.goal._id, a.allocatedCents]),
   );
   const after = allocateSavings(
-    availableSavingsCents - funding.fromSavingsCents,
+    availableSavingsCents - funding.fromSavings,
     goals.filter((goal) => goal._id !== purchasedGoalId),
   );
 

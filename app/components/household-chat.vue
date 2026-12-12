@@ -2,6 +2,8 @@
 import { ConvexError } from "convex/values";
 import { api } from "@generated/api";
 
+defineProps<{ title?: string }>();
+
 const { data: messages, error: loadError } = useConvexQuery(api.chat.list, {});
 const { mutate: sendMessage, isPending: sending } = useConvexMutation(api.chat.send);
 const { user } = useConvexUser();
@@ -78,13 +80,15 @@ watch(
 );
 
 // Home calls this when the mobile drawer opens (a closed popover has no layout to scroll).
-defineExpose({ scrollToBottom });
+const latestMessage = computed(() => messages.value?.at(-1));
+defineExpose({ scrollToBottom, latestMessage });
 </script>
 
 <template>
   <ChatPanel
     ref="panel"
     v-model="draft"
+    :title="title"
     :messages="messages ?? []"
     :status="status"
     :sending="sending"

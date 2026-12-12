@@ -1,5 +1,5 @@
 import { mockComponent } from "@nuxt/test-utils/runtime";
-import { flushPromises, mount } from "@vue/test-utils";
+import { mount } from "@vue/test-utils";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import type { Doc } from "../../convex/_generated/dataModel";
 // @ts-expect-error Nuxt transforms Vue SFC imports in this test project.
@@ -42,38 +42,6 @@ afterEach(() => {
 });
 
 describe("ExpensesList", () => {
-  it("renders TanStack headers and rows with formatted amounts", () => {
-    const wrapper = mountList([
-      makeExpense("expense-1", "Coffee", 4.5),
-      makeExpense("expense-2", "Groceries", 82.17),
-    ]);
-
-    expect(wrapper.findAll("thead th").map((header) => header.text())).toEqual([
-      "Name",
-      "Value",
-      "Actions",
-    ]);
-    expect(wrapper.findAll("tbody tr")).toHaveLength(2);
-    expect(wrapper.text()).toContain("Coffee");
-    expect(wrapper.text()).toContain("$4.50");
-    expect(wrapper.text()).toContain("Groceries");
-    expect(wrapper.text()).toContain("$82.17");
-  });
-
-  it("updates rows when the expenses prop changes", async () => {
-    const wrapper = mountList([makeExpense("expense-1", "Coffee", 4.5)]);
-
-    await wrapper.setProps({
-      expenses: [makeExpense("expense-2", "Lunch", 14.25)],
-    });
-    await flushPromises();
-
-    expect(wrapper.findAll("tbody tr")).toHaveLength(1);
-    expect(wrapper.text()).toContain("Lunch");
-    expect(wrapper.text()).toContain("$14.25");
-    expect(wrapper.text()).not.toContain("Coffee");
-  });
-
   it("discloses Goal purchase funding and omits generic edit and delete actions", () => {
     const wrapper = mountList([
       {
@@ -91,7 +59,26 @@ describe("ExpensesList", () => {
     expect(row.text()).toContain("Goal purchase");
     expect(row.text()).toContain("$120.01 total");
     expect(row.text()).toContain("$100.02 from savings");
-    expect(row.text()).toContain("$19.99 budget impact");
+    expect(row.text()).toContain("$19.99 from allowance");
+  });
+
+  it("opens the selected row’s named edit dialog", async () => {
+    const wrapper = mountList([
+      makeExpense("expense-1", "Coffee", 4.5),
+      makeExpense("expense-2", "Groceries", 12),
+    ]);
+    const coffee = wrapper.get<HTMLDialogElement>("#expense-1");
+    const groceries = wrapper.get<HTMLDialogElement>("#expense-2");
+    const showCoffee = vi.spyOn(coffee.element, "showModal").mockImplementation(() => {});
+    const showGroceries = vi.spyOn(groceries.element, "showModal").mockImplementation(() => {});
+
+    await wrapper.get('button[aria-label="Edit Groceries"]').trigger("click");
+
+    expect(showCoffee).not.toHaveBeenCalled();
+    expect(showGroceries).toHaveBeenCalledOnce();
+    expect(groceries.get("h2").attributes("id")).toBe(groceries.attributes("aria-labelledby"));
+    expect(groceries.get("h2").text()).toBe("Edit Groceries");
+    wrapper.unmount();
   });
 
   it("only removes an expense after confirmation", async () => {
@@ -113,13 +100,5 @@ describe("ExpensesList", () => {
     expect(confirm).toHaveBeenCalledWith(`Delete "Coffee"? This can't be undone.`);
     expect(remove).toHaveBeenCalledOnce();
     expect(remove).toHaveBeenCalledWith("expense-1");
-  });
-
-  it("opens the matching edit dialog using the stable row id", async () => {
-    const wrapper = mountList([makeExpense("expense-1", "Coffee", 4.5)]);
-    const dialog = wrapper.get<HTMLDialogElement>("#expense-1");
-
-    await wrapper.get('button[aria-label="Edit Coffee"]').trigger("click");
-    expect(dialog.element.open).toBe(true);
   });
 });

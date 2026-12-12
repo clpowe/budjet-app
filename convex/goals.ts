@@ -13,7 +13,6 @@ import {
 import schema from "./schema";
 import { requireHouseholdDoc, requireHouseholdMember } from "./lib/household_access";
 import {
-  activateSavings,
   correctPurchase as correctSavingsFundedPurchase,
   recordPurchase,
   undoPurchase as undoSavingsFundedPurchase,
@@ -45,8 +44,8 @@ const changeStatusResultValidator = v.object({
 const purchaseResultValidator = v.object({
   status: v.literal("ok"),
   expenseId: v.id("expenses"),
-  fromSavingsCents: v.int64(),
-  budgetImpactCents: v.int64(),
+  fromSavings: v.int64(),
+  fromAllowance: v.int64(),
 });
 
 const correctPurchaseResultValidator = purchaseResultValidator;
@@ -310,10 +309,6 @@ export const changeStatus = mutation({
       });
     }
 
-    if (isActivating) {
-      await activateSavings(ctx, { household, now });
-    }
-
     const updatedGoal = await ctx.db.get(goal._id);
 
     if (!updatedGoal) {
@@ -397,8 +392,8 @@ export const purchase = mutation({
     return {
       status: "ok" as const,
       expenseId: result.expenseId,
-      fromSavingsCents: result.fromSavingsCents,
-      budgetImpactCents: result.budgetImpactCents,
+      fromSavings: result.fromSavings,
+      fromAllowance: result.fromAllowance,
     };
   },
 });
@@ -431,8 +426,8 @@ export const correctPurchase = mutation({
     return {
       status: "ok" as const,
       expenseId: expense._id,
-      fromSavingsCents: result.fromSavingsCents,
-      budgetImpactCents: result.budgetImpactCents,
+      fromSavings: result.fromSavings,
+      fromAllowance: result.fromAllowance,
     };
   },
 });

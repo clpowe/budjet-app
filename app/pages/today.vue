@@ -15,16 +15,10 @@ const {
   averageDailySpend,
   variance,
   remainingTodayDollars,
-  safeToSpendPerDay,
+  todayBudget,
   dailyAllowanceDollars,
   removeExpense,
 } = useExpenses();
-
-const transactionDialog = ref<HTMLDialogElement | null>(null);
-
-function openTransactionDialog() {
-  transactionDialog.value?.showModal();
-}
 </script>
 
 <template>
@@ -42,20 +36,17 @@ function openTransactionDialog() {
       <template #items>
         <mini-card title="Spent today" :amount="totalToday" />
         <mini-card title="Average daily spending" :amount="averageDailySpend" />
-        <mini-card title="Over/under budget" :amount="variance" />
+        <mini-card title="Carried over" :amount="variance" />
         <mini-card title="Daily Budget" :amount="dailyAllowanceDollars" />
-        <mini-card title="Rolling Budget" :amount="safeToSpendPerDay" />
+        <mini-card title="Today's budget" :amount="todayBudget" />
       </template>
-      <template #actions> </template>
     </app-main-card>
-    <button type="button" @click="openTransactionDialog">Add expense</button>
-    <dialog id="transaction-dialog" ref="transactionDialog">
-      <header class="l-cluster l-split">
-        <h2>Add expense</h2>
-        <form method="dialog"><button type="submit">Close</button></form>
-      </header>
-      <expenses-add />
-    </dialog>
+    <AppDialog title="Add expense">
+      <template #trigger="{ open }">
+        <button type="button" @click="open">Add expense</button>
+      </template>
+      <ExpensesAdd />
+    </AppDialog>
     <expenses-list :expenses="expenses ?? []" :remove="removeExpense" />
   </main>
 </template>

@@ -4,18 +4,9 @@ import type { Doc } from "../../../convex/_generated/dataModel";
 import { formatCents } from "../../../shared/utils/money-cents";
 
 const { entries, remove } = useIncome();
-const editDialogs = ref<HTMLDialogElement[]>([]);
 
 function onDelete(id: Doc<"income">["_id"]) {
   remove(id);
-}
-
-function onIncomeUpdated(id: string) {
-  editDialogs.value.find((element) => element?.id === id)?.close();
-}
-
-function openIncomeDialog(id: string) {
-  editDialogs.value.find((element) => element?.id === id)?.showModal();
 }
 
 const features = tableFeatures({});
@@ -87,29 +78,29 @@ const tableSections = computed(() => {
           <tr v-for="row in section.table.getRowModel().rows" :key="row.id">
             <td v-for="cell in row.getAllCells()" :key="cell.id">
               <template v-if="cell.column.id === 'actions'">
-                <div class="actions">
-                  <button
-                    type="button"
-                    :aria-label="`Edit ${row.original.source}`"
-                    @click="openIncomeDialog(row.id)"
-                  >
-                    Edit
-                  </button>
-                  <button
-                    type="button"
-                    :aria-label="`Delete ${row.original.source}`"
-                    @click="onDelete(row.original._id)"
-                  >
-                    Delete
-                  </button>
-                </div>
-                <dialog :id="row.id" ref="editDialogs">
-                  <header class="l-cluster l-split">
-                    <h2>Edit {{ row.original.source }}</h2>
-                    <form method="dialog"><button type="submit">Close</button></form>
-                  </header>
-                  <lazy-income-edit :income="row.original" @updated="onIncomeUpdated" />
-                </dialog>
+                <AppDialog :id="row.id" :title="`Edit ${row.original.source}`">
+                  <template #trigger="{ open }">
+                    <div class="l-actions">
+                      <button
+                        type="button"
+                        :aria-label="`Edit ${row.original.source}`"
+                        @click="open"
+                      >
+                        Edit
+                      </button>
+                      <button
+                        type="button"
+                        :aria-label="`Delete ${row.original.source}`"
+                        @click="onDelete(row.original._id)"
+                      >
+                        Delete
+                      </button>
+                    </div>
+                  </template>
+                  <template #default="{ close }">
+                    <LazyIncomeEdit :income="row.original" @updated="close" />
+                  </template>
+                </AppDialog>
               </template>
               <FlexRender v-else :cell="cell" />
             </td>

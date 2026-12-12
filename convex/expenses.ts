@@ -11,7 +11,7 @@ import {
   getNextLocalDate,
   getNextMonthStart,
 } from "../shared/utils/local-date.ts";
-import { budgetImpact } from "../shared/utils/savings";
+import { spentFromAllowance } from "../shared/utils/savings";
 import schema from "./schema";
 import type { Id } from "./_generated/dataModel";
 import type { MutationCtx } from "./_generated/server";
@@ -31,7 +31,7 @@ const monthlyTransaction = v.union(
   expenseDoc.extend({
     type: v.literal("expense"),
     fromSavingsCents: v.int64(),
-    budgetImpactCents: v.int64(),
+    fromAllowance: v.int64(),
     isGoalPurchase: v.boolean(),
   }),
   schema.tables.income.validator.extend({
@@ -73,6 +73,26 @@ export const listDailyExpenses = query({
       localDate,
       getNextLocalDate(localDate, timeZone),
     );
+  },
+});
+
+const RECENT_DAILY_EXPENSE_LIMIT = 3;
+
+export const listRecentDailyExpenses = query({
+  args: { asOfTimestamp: v.number() },
+  returns: v.array(expenseDoc),
+  handler: async (ctx, { asOfTimestamp }) => {
+    const { household } = await requireHouseholdMember(ctx);
+    const timeZone = getEffectiveTimeZone(household, asOfTimestamp);
+    const localDate = getLocalDateKey(asOfTimestamp, timeZone);
+
+    return await ctx.db
+      .query("expenses")
+      .withIndex("by_household_and_local_date", (q) =>
+        q.eq("householdId", household._id).eq("localDate", localDate),
+      )
+      .order("desc")
+      .take(RECENT_DAILY_EXPENSE_LIMIT);
   },
 });
 
@@ -171,6 +191,18 @@ export const deleteExpense = mutation({
   },
 });
 
+export const getLinkedPurchaseDate = query({
+  args: { expenseId: v.string() },
+  returns: v.union(v.string(), v.null()),
+  handler: async (ctx, { expenseId }) => {
+    const { household } = await requireHouseholdMember(ctx);
+    const id = ctx.db.normalizeId("expenses", expenseId);
+    const expense = id ? await ctx.db.get("expenses", id) : null;
+    if (!expense?.goalId || expense.householdId !== household._id) return null;
+    return expense.localDate;
+  },
+});
+
 export const listMonthlyTransactions = query({
   args: { asOfTimestamp: v.number() },
   returns: v.array(monthlyTransaction),
@@ -202,7 +234,7 @@ export const listMonthlyTransactions = query({
         return {
           ...expense,
           fromSavingsCents,
-          budgetImpactCents: budgetImpact(amountCents, fromSavingsCents),
+          fromAllowance: spentFromAllowance(amountCents, fromSavingsCents),
           isGoalPurchase: expense.goalId !== undefined,
           type: "expense" as const,
         };

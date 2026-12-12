@@ -18,7 +18,7 @@ function createBudgetMetric(value: number, isWithinBudget: boolean): BudgetMetri
 }
 
 export function useExpenses() {
-  const { currentDate, remainingDaysInMonth } = useDate();
+  const { currentDate } = useDate();
 
   const dateParams = computed(() => ({ asOfTimestamp: currentDate.value.getTime() }));
 
@@ -28,43 +28,34 @@ export function useExpenses() {
   const { data: summary } = useConvexQuery(api.budget.getHomeSummary, dateParams);
 
   const dailyAllowanceDollars = computed(() =>
-    centsToDollars(summary.value?.plan.dailyAllowanceCents),
+    centsToDollars(summary.value?.budget.dailyAllowance),
   );
   const monthToDateTotalDollars = computed(() =>
-    centsToDollars(summary.value?.spending.monthToDate.expenseCents),
+    centsToDollars(summary.value?.spending.monthToDate.total),
   );
-  const safeToSpendCents = computed(() => summary.value?.plan.safeToSpendCents ?? 0n);
-  const remainingTodayDollars = computed(
-    () =>
-      centsToDollars(summary.value?.plan.dailyAllowanceCents) -
-      centsToDollars(summary.value?.spending.today.budgetImpactCents),
-  );
+  const remainingTodayDollars = computed(() => centsToDollars(summary.value?.budget.leftToday));
 
   const totalToday = computed(() => {
-    const value = centsToDollars(summary.value?.spending.today.expenseCents);
-    const isWithinBudget = value <= dailyAllowanceDollars.value;
+    const value = centsToDollars(summary.value?.spending.today.total);
+    const isWithinBudget = value <= centsToDollars(summary.value?.budget.todayBudget);
     return createBudgetMetric(value, isWithinBudget);
   });
 
   const averageDailySpend = computed(() => {
-    const value = centsToDollars(summary.value?.spending.monthToDate.averageDailyBudgetImpactCents);
+    const value = centsToDollars(summary.value?.spending.monthToDate.averageDailyFromAllowance);
     const isWithinBudget = value <= dailyAllowanceDollars.value;
     return createBudgetMetric(value, isWithinBudget);
   });
 
+  /** Carried into today from earlier this month; negative after overspending. */
   const variance = computed(() => {
-    const value = centsToDollars(summary.value?.spending.monthToDate.budgetImpactVarianceCents);
-    const isWithinBudget = value >= 0;
-    return createBudgetMetric(value, isWithinBudget);
+    const value = centsToDollars(summary.value?.budget.carriedOver);
+    return createBudgetMetric(value, value >= 0);
   });
 
-  const safeToSpendPerDay = computed(() => {
-    if (remainingDaysInMonth.value <= 0) return createBudgetMetric(0, false);
-
-    const value = centsToDollars(safeToSpendCents.value) / remainingDaysInMonth.value;
-    const isWithinBudget = value >= dailyAllowanceDollars.value;
-
-    return createBudgetMetric(value, isWithinBudget);
+  const todayBudget = computed(() => {
+    const value = centsToDollars(summary.value?.budget.todayBudget);
+    return createBudgetMetric(value, value >= dailyAllowanceDollars.value);
   });
 
   const removeExpense = (expenseId: Doc<"expenses">["_id"]) => deleteExpense({ expenseId });
@@ -72,14 +63,13 @@ export function useExpenses() {
   return {
     monthToDateTotalDollars,
     summary,
-    safeToSpendCents,
     expenses,
     totalToday,
     averageDailySpend,
     variance,
     dailyAllowanceDollars,
     remainingTodayDollars,
-    safeToSpendPerDay,
+    todayBudget,
     removeExpense,
   };
 }

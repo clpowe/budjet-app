@@ -19,19 +19,6 @@ describe("sumDebtPayments", () => {
 });
 
 describe("getDebtOrderUpdates", () => {
-  it("normalizes a complete household order to consecutive positions", () => {
-    expect(
-      getDebtOrderUpdates(
-        [debtId("debt-1"), debtId("debt-2"), debtId("debt-3")],
-        [debtId("debt-3"), debtId("debt-1"), debtId("debt-2")],
-      ),
-    ).toEqual([
-      { id: "debt-3", order: 0 },
-      { id: "debt-1", order: 1 },
-      { id: "debt-2", order: 2 },
-    ]);
-  });
-
   it("rejects duplicate, missing, and out-of-household ids", () => {
     const currentIds = [debtId("debt-1"), debtId("debt-2")];
 

@@ -2,8 +2,12 @@
 import { api } from "../../../convex/_generated/api";
 import { legacyDollarsToCents } from "../../../shared/utils/money-cents";
 
+const props = defineProps<{ initialDate?: string }>();
+
+const emit = defineEmits<{ saved: [] }>();
+
 const { data: user, isPending: userLoading } = useConvexQuery(api.users.getCurrentUser, {});
-const { currentDate, timeZone, formatDateInput } = useDate();
+const { currentDate, formatDateInput } = useDate();
 
 const makeFormState = (date: string) => ({
   name: "",
@@ -12,13 +16,14 @@ const makeFormState = (date: string) => ({
   date,
 });
 
-const formState = ref(makeFormState(formatDateInput(currentDate.value)));
+const defaultDate = computed(() => props.initialDate ?? formatDateInput(currentDate.value));
+const formState = ref(makeFormState(defaultDate.value));
 const submitError = ref("");
 
-watch([currentDate, timeZone], ([nextDate]) => {
+watch(defaultDate, (date) => {
   formState.value = {
     ...formState.value,
-    date: formatDateInput(nextDate),
+    date,
   };
 });
 
@@ -61,6 +66,7 @@ async function handleSubmit() {
     });
 
     formState.value = makeFormState(date);
+    emit("saved");
   } catch (error) {
     submitError.value =
       error instanceof Error ? error.message : "Could not add spending. Try again.";

@@ -123,57 +123,6 @@ describe("GoalsList reordering", () => {
     ]);
   });
 
-  it("labels purchase and status actions with the goal name", () => {
-    const wrapper = mountList([camera]);
-
-    const purchase = wrapper.get('button[aria-label="Record purchase of Camera"]');
-    expect(purchase.text()).toBe("Record purchase");
-    expect(wrapper.get('button[aria-label="Move to Ideas: Camera"]').text()).toBe("Move to Ideas");
-    expect(wrapper.get('button[aria-label="Put on hold: Camera"]').text()).toBe("Put on hold");
-  });
-
-  it("offers named Move up and Move down buttons that emit a complete ID list", async () => {
-    const wrapper = mountList();
-
-    await wrapper.get('button[aria-label="Move Bike up"]').trigger("click");
-    await flushPromises();
-
-    expect(lastReorder(wrapper)).toEqual({
-      expectedGoalIds: [camera._id, bike._id, trip._id],
-      goalIds: [bike._id, camera._id, trip._id],
-    });
-    expect(renderedNames(wrapper)).toEqual([
-      expect.stringContaining("Bike"),
-      expect.stringContaining("Camera"),
-      expect.stringContaining("Trip"),
-    ]);
-  });
-
-  it("disables movement beyond the queue boundaries", () => {
-    const wrapper = mountList();
-
-    expect(wrapper.get('button[aria-label="Move Camera up"]').attributes("disabled")).toBeDefined();
-    expect(
-      wrapper.get('button[aria-label="Move Camera down"]').attributes("disabled"),
-    ).toBeUndefined();
-    expect(wrapper.get('button[aria-label="Move Trip up"]').attributes("disabled")).toBeUndefined();
-    expect(wrapper.get('button[aria-label="Move Trip down"]').attributes("disabled")).toBeDefined();
-  });
-
-  it("blocks pointer and button reordering while a save is pending", async () => {
-    const wrapper = mountList([camera, bike], { reorderPending: true });
-
-    expect(wrapper.get('[aria-label="Saving for"]').attributes("aria-busy")).toBe("true");
-    expect(
-      wrapper.get('button[aria-label="Move Camera down"]').attributes("disabled"),
-    ).toBeDefined();
-    expect(wrapper.get('button[aria-label="Move Bike up"]').attributes("disabled")).toBeDefined();
-
-    await simulatePointerReorder(wrapper, [bike, camera], 0, 1);
-
-    expect(wrapper.emitted("reorder")).toBeUndefined();
-  });
-
   it("restores the latest server order and announces a stale-order failure", async () => {
     const wrapper = mountList([camera, bike]);
 

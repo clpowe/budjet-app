@@ -68,7 +68,7 @@ export interface LocalMonthPeriod {
   startLocalDate: string;
   toDateEndExclusiveLocalDate: string;
   currentLocalDate: string;
-  elapsedDays: number;
+  dayOfMonth: number;
 }
 
 export function getLocalMonthPeriod(asOfTimestamp: number, timeZone: string): LocalMonthPeriod {
@@ -80,7 +80,7 @@ export function getLocalMonthPeriod(asOfTimestamp: number, timeZone: string): Lo
     startLocalDate: `${localMonth}-01`,
     toDateEndExclusiveLocalDate: getNextLocalDate(currentLocalDate, timeZone),
     currentLocalDate,
-    elapsedDays: Number(currentLocalDate.slice(8, 10)),
+    dayOfMonth: Number(currentLocalDate.slice(8, 10)),
   };
 }
 

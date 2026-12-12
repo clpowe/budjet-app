@@ -2,9 +2,7 @@
 import { api } from "../../../convex/_generated/api";
 import { legacyDollarsToCents } from "../../../shared/utils/money-cents";
 
-const props = defineProps<{
-  drawerId?: string;
-}>();
+const emit = defineEmits<{ saved: [] }>();
 
 const { data: user, isPending: userLoading } = useConvexQuery(api.users.getCurrentUser, {});
 const { currentDate, timeZone, formatDateInput } = useDate();
@@ -50,9 +48,7 @@ async function handleSubmit() {
 
     formState.value = makeFormState();
 
-    if (props.drawerId) {
-      (document.getElementById(props.drawerId) as HTMLDialogElement | null)?.close();
-    }
+    emit("saved");
   } catch (error) {
     submitError.value = error instanceof Error ? error.message : "Could not add income. Try again.";
   }

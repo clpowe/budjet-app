@@ -20,6 +20,8 @@
     "@tanstack/charts": "0.12.0",
     "@tanstack/vue-form": "1.33.4",
     "@tanstack/vue-table": "^9.1.2",
+    "@ui-sdk/core": "0.1.0-beta.24",
+    "@ui-sdk/vue": "0.1.0-beta.24",
     "@vueuse/core": "^15.0.0",
     "@vueuse/nuxt": "^15.0.0",
     "better-auth": "1.6.23",

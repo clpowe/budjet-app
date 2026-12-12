@@ -4,24 +4,25 @@ defineProps<{
   subtitle?: string;
   amount?: number;
 }>();
+const headingId = useId();
 </script>
 
 <template>
-  <section class="panel l-stack" :aria-labelledby="`${title}-heading`">
+  <section class="panel l-stack" :aria-labelledby="headingId">
     <div class="l-stack">
       <div>
-        <h2 :id="`${title}-heading`">{{ title }}</h2>
+        <h2 :id="headingId">{{ title }}</h2>
         <div>
           <p v-if="amount !== undefined" class="metric">{{ formatMoney(amount) }}</p>
           <p v-if="subtitle">{{ subtitle }}</p>
         </div>
       </div>
 
-      <div class="l-grid">
+      <div v-if="$slots.items" class="l-grid">
         <slot name="items" />
       </div>
 
-      <div class="actions">
+      <div v-if="$slots.actions" class="l-actions">
         <slot name="actions"></slot>
       </div>
     </div>

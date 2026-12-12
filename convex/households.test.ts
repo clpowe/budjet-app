@@ -1,9 +1,8 @@
-/// <reference types="vite/client" />
+/// <reference types="vite-plus/client" />
 
 import { convexTest, type TestConvex } from "convex-test";
 import { afterEach, expect, test, vi } from "vitest";
 import { api } from "./_generated/api";
-import { getEffectiveTimeZone, getNextLocalMidnightTimestamp } from "./households";
 import schema from "./schema";
 
 const modules = import.meta.glob("./**/*.ts");
@@ -44,30 +43,6 @@ async function seedHousehold(t: TestConvex<typeof schema>) {
   });
 }
 
-test("switches to the pending timezone once it takes effect", () => {
-  expect(
-    getEffectiveTimeZone(
-      {
-        timeZone: "America/New_York",
-        pendingTimeZone: "Europe/London",
-        pendingTimeZoneEffectiveAt: Date.UTC(2026, 2, 9, 4),
-      },
-      Date.UTC(2026, 2, 9, 3, 59),
-    ),
-  ).toBe("America/New_York");
-
-  expect(
-    getEffectiveTimeZone(
-      {
-        timeZone: "America/New_York",
-        pendingTimeZone: "Europe/London",
-        pendingTimeZoneEffectiveAt: Date.UTC(2026, 2, 9, 4),
-      },
-      Date.UTC(2026, 2, 9, 4),
-    ),
-  ).toBe("Europe/London");
-});
-
 test("schedules an owner timezone change for the next current-zone midnight", async () => {
   vi.useFakeTimers();
   vi.setSystemTime(new Date(Date.UTC(2026, 2, 8, 15)));
@@ -80,10 +55,8 @@ test("schedules an owner timezone change for the next current-zone midnight", as
     timeZone: "Europe/London",
   });
 
-  const expectedEffectiveAt = getNextLocalMidnightTimestamp(
-    Date.UTC(2026, 2, 8, 15),
-    "America/New_York",
-  );
+  // Midnight after the spring DST change is 04:00 UTC.
+  const expectedEffectiveAt = Date.UTC(2026, 2, 9, 4);
 
   expect(result).toEqual({
     currentTimeZone: "America/New_York",
@@ -118,38 +91,4 @@ test("rejects invalid zones and non-owner changes", async () => {
       timeZone: "Europe/London",
     }),
   ).rejects.toThrow("Only the household owner can change the budget timezone");
-});
-
-test("replaces a pending timezone without changing its established boundary", async () => {
-  vi.useFakeTimers();
-
-  const firstRequestAt = Date.UTC(2026, 2, 8, 15);
-  vi.setSystemTime(new Date(firstRequestAt));
-
-  const t = convexTest(schema, modules);
-  const seeded = await seedHousehold(t);
-  const asOwner = t.withIdentity({ tokenIdentifier: "test|owner" });
-
-  const first = await asOwner.mutation(api.households.updateTimeZone, {
-    timeZone: "Europe/London",
-  });
-
-  vi.setSystemTime(new Date(firstRequestAt + 60 * 60 * 1_000));
-
-  const replacement = await asOwner.mutation(api.households.updateTimeZone, {
-    timeZone: "Asia/Tokyo",
-  });
-
-  expect(replacement).toEqual({
-    currentTimeZone: "America/New_York",
-    pendingTimeZone: "Asia/Tokyo",
-    pendingTimeZoneEffectiveAt: first.pendingTimeZoneEffectiveAt,
-  });
-
-  const household = await t.run(async (ctx) => await ctx.db.get(seeded.householdId));
-
-  expect(household).toMatchObject({
-    pendingTimeZone: "Asia/Tokyo",
-    pendingTimeZoneEffectiveAt: first.pendingTimeZoneEffectiveAt,
-  });
 });

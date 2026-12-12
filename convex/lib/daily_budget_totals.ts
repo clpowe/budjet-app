@@ -1,5 +1,5 @@
 import { assertPositiveCents } from "../../shared/utils/money-cents";
-import { budgetImpact } from "../../shared/utils/savings";
+import { spentFromAllowance } from "../../shared/utils/savings";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx } from "../_generated/server";
 
@@ -39,7 +39,7 @@ function addDelta(
 ): void {
   assertPositiveCents(expense.amountCents, "Expense amount");
   // Throws unless the savings part is between zero and the amount.
-  budgetImpact(expense.amountCents, expense.fromSavingsCents);
+  spentFromAllowance(expense.amountCents, expense.fromSavingsCents);
 
   const delta = deltas.get(expense.localDate) ?? { totalSpentCents: 0n, spentFromSavingsCents: 0n };
 

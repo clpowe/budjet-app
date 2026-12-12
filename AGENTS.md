@@ -12,6 +12,14 @@ Before editing files for a substantial task:
 
 <!-- intent-skills:end -->
 
+## UI SDK
+
+Before using UI SDK, follow its installed skill or use the copy bundled at
+`node_modules/@ui-sdk/core/skills/ui-sdk/SKILL.md`. Then read
+`node_modules/@ui-sdk/vue/docs/llms.txt`. When building a new component, also
+consult the relevant headings in `node_modules/@ui-sdk/vue/docs/core.md` and
+read `node_modules/@ui-sdk/vue/docs/rendering.md`.
+
 <!-- convex-ai-start -->
 
 This project uses [Convex](https://convex.dev) as its backend.

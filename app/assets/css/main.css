@@ -1,187 +1,309 @@
-/* Tokens */
-:root {
-  --measure: 72rem;
-  --space: 1rem;
-}
+@import "@ui-sdk/core/layer.css";
 
-/* Base */
-*,
-*::before,
-*::after {
-  box-sizing: border-box;
-}
+@layer app-base, app-composition, app-utilities, app-blocks, app-exceptions;
 
-html {
-  font-family: system-ui, sans-serif;
-  line-height: 1.5;
-}
+@layer app-base {
+  /* Tokens */
+  :root {
+    --measure: 72rem;
+    --space: 1rem;
+    --color-text: #202020;
+    --color-muted: #555;
+    --color-canvas: #f6f6f6;
+    --color-surface: #fff;
+    --color-border: #cecece;
+    --color-control-border: #888;
+    --radius-card: 1rem;
+    --radius-control: 0.7rem;
+  }
 
-body,
-h1,
-h2,
-h3,
-p {
-  margin: 0;
-}
+  /* Base */
+  *,
+  *::before,
+  *::after {
+    box-sizing: border-box;
+  }
 
-button,
-input,
-select,
-textarea {
-  font: inherit;
-}
+  html {
+    font-family: system-ui, sans-serif;
+    line-height: 1.5;
+  }
 
-button,
-summary {
-  cursor: pointer;
-}
+  body,
+  h1,
+  h2,
+  h3,
+  p {
+    margin: 0;
+  }
 
-button:disabled {
-  cursor: not-allowed;
-}
+  button,
+  input,
+  select,
+  textarea {
+    font: inherit;
+  }
 
-img,
-svg {
-  max-width: 100%;
-}
+  button,
+  summary {
+    cursor: pointer;
+  }
 
-table {
-  width: 100%;
-  border-collapse: collapse;
-}
+  button:disabled {
+    cursor: not-allowed;
+  }
 
-th,
-td {
-  padding: 0.5rem;
-  text-align: left;
-  vertical-align: top;
-}
+  img,
+  svg {
+    max-width: 100%;
+  }
 
-label {
-  display: grid;
-  gap: 0.25rem;
-}
+  table {
+    width: 100%;
+    border-collapse: collapse;
+  }
 
-input,
-select,
-textarea {
-  max-width: 100%;
-}
+  th,
+  td {
+    padding: 0.5rem;
+    text-align: left;
+    vertical-align: top;
+  }
 
-textarea {
-  min-height: 6rem;
-}
+  label {
+    display: grid;
+    gap: 0.25rem;
+  }
 
-progress {
-  width: 100%;
-}
+  input,
+  select,
+  textarea {
+    max-width: 100%;
+  }
 
-dialog,
-[popover] {
-  width: min(32rem, calc(100% - 2rem));
-  max-height: calc(100dvh - 2rem);
-  overflow: auto;
-  padding: 1rem;
-  border: 1px solid;
-}
+  textarea {
+    min-height: 6rem;
+  }
 
-/* Layout classes set display; keep closed popovers hidden regardless. */
-[popover]:not(:popover-open) {
-  display: none;
-}
+  progress {
+    width: 100%;
+  }
 
-:focus-visible {
-  outline: 2px solid;
-  outline-offset: 2px;
+  dialog,
+  [popover] {
+    width: min(32rem, calc(100% - 2rem));
+    max-height: calc(100dvh - 2rem);
+    overflow: auto;
+    padding: 1rem;
+    border: 1px solid;
+  }
+
+  :focus-visible {
+    outline: 2px solid;
+    outline-offset: 2px;
+  }
 }
 
 /* Composition */
-.l-page {
-  width: min(calc(100% - 2rem), var(--measure));
-  margin-inline: auto;
-  padding-block: 1rem;
-}
+@layer app-composition {
+  .l-page {
+    width: min(calc(100% - 2rem), var(--measure));
+    margin-inline: auto;
+    padding-block: 1rem;
+  }
 
-.l-stack {
-  display: grid;
-  gap: var(--space);
-}
+  .l-stack {
+    display: grid;
+    gap: var(--space);
+  }
 
-.l-cluster {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.5rem;
-}
+  .l-cluster {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: var(--cluster-align, center);
+    gap: 0.5rem;
+  }
 
-.l-split {
-  justify-content: space-between;
-}
+  .l-split {
+    justify-content: space-between;
+  }
 
-.l-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
-  gap: var(--space);
-}
+  .l-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+    gap: var(--space);
+  }
 
-.l-center {
-  min-height: 100dvh;
-  display: grid;
-  place-items: center;
-  padding: 1rem;
+  .l-center {
+    min-height: 100dvh;
+    display: grid;
+    place-items: center;
+    padding: 1rem;
+  }
+
+  .l-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+  }
+
+  .l-dashboard {
+    display: grid;
+    min-height: 100%;
+    align-content: start;
+    gap: var(--dashboard-gap, 1rem);
+    padding: var(--dashboard-padding);
+  }
+
+  .l-card {
+    display: grid;
+    align-content: start;
+    gap: 0.65rem;
+    min-width: 0;
+  }
+
+  .dashboard-section-heading {
+    --cluster-align: baseline;
+    gap: 0.65rem;
+  }
 }
 
 /* Utilities */
-.u-visually-hidden {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  padding: 0;
-  margin: -1px;
-  overflow: hidden;
-  clip: rect(0 0 0 0);
-  white-space: nowrap;
-  border: 0;
-}
+@layer app-utilities {
+  .u-visually-hidden {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+    border: 0;
+  }
 
-.u-scroll {
-  overflow: auto;
+  .u-scroll {
+    overflow: auto;
+  }
+
+  .u-muted {
+    color: var(--color-muted);
+    font-size: 0.87rem;
+  }
 }
 
 /* Blocks */
+@layer app-blocks {
+  .panel {
+    padding: 1rem;
+    border: 1px solid;
+  }
 
-.panel {
-  padding: 1rem;
-  border: 1px solid;
-}
+  .metric {
+    font-size: clamp(2rem, 8vw, 4rem);
+    font-weight: 700;
+    line-height: 1;
+  }
 
-.metric {
-  font-size: clamp(2rem, 8vw, 4rem);
-  font-weight: 700;
-  line-height: 1;
-}
+  .dashboard {
+    background: var(--color-canvas);
+    color: var(--color-text);
+  }
 
-.app-form {
-  display: grid;
-  gap: var(--space);
-}
+  .card {
+    padding: var(--card-padding, clamp(0.8rem, 2cqi, 1.2rem));
+    border: 1px solid var(--card-border, var(--color-border));
+    border-radius: var(--radius-card);
+    background: var(--color-surface);
+  }
 
-.actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.5rem;
-}
+  .button {
+    display: inline-grid;
+    place-items: center;
+    min-inline-size: 2.75rem;
+    min-block-size: 2.75rem;
+    padding: 0.45rem 0.75rem;
+    border: 1px solid var(--color-control-border);
+    border-radius: var(--radius-control);
+    background: var(--color-surface);
+    color: var(--color-text);
+    font-weight: 700;
+    text-decoration: none;
+  }
 
-.chart {
-  min-width: 0;
-  overflow: auto;
+  .dashboard-ledger :where(a) {
+    color: inherit;
+    text-underline-offset: 0.14em;
+  }
+
+  .dashboard-title {
+    font-size: var(--dashboard-title-size, clamp(1.75rem, 4vw, 2.75rem));
+    line-height: 1.12;
+    letter-spacing: -0.035em;
+  }
+
+  .dashboard-heading {
+    font-size: 1.08rem;
+    line-height: 1.3;
+  }
+
+  .dialog-surface {
+    border-color: var(--color-control-border);
+    border-radius: var(--radius-card);
+  }
+
+  .dialog-surface::backdrop {
+    background: #0006;
+  }
+
+  .dialog-surface > header {
+    margin-block-end: 0.85rem;
+  }
+
+  :where(.dialog-surface, [data-form-style="dashboard"]) .app-form :where(input, select, textarea),
+  .search-field {
+    min-inline-size: 0;
+    padding: 0.5rem 0.75rem;
+    border: 1px solid var(--color-control-border);
+    border-radius: var(--radius-control);
+    background: var(--color-surface);
+    color: var(--color-text);
+  }
+
+  :where(.dialog-surface, [data-form-style="dashboard"]) .app-form button[type="submit"] {
+    min-block-size: 2.75rem;
+    padding: 0.45rem 0.8rem;
+    border: 1px solid var(--color-text);
+    border-radius: var(--radius-control);
+    background: var(--color-text);
+    color: var(--color-surface);
+    font-weight: 700;
+  }
+
+  .chart {
+    min-width: 0;
+    overflow: auto;
+  }
 }
 
 /* Exceptions */
-[aria-current="page"] {
-  font-weight: 700;
-}
+@layer app-exceptions {
+  /* Closed popovers must override composition classes that set display. */
+  [popover]:not(:popover-open) {
+    display: none;
+  }
 
-[aria-invalid="true"] {
-  border-width: 2px;
+  .button[data-variant="primary"] {
+    border-color: var(--color-text);
+    background: var(--color-text);
+    color: var(--color-surface);
+  }
+
+  [aria-current="page"] {
+    font-weight: 700;
+  }
+
+  [aria-invalid="true"] {
+    border-width: 2px;
+  }
 }

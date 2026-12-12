@@ -3,8 +3,8 @@ import { allocateSavings, previewPurchase } from "../../shared/utils/goal-alloca
 
 export type PurchasePreview = {
   actualAmountCents: bigint;
-  fromSavingsCents: bigint;
-  budgetImpactCents: bigint;
+  fromSavings: bigint;
+  fromAllowance: bigint;
   progressLosses: Array<{
     goalId: Id<"goals">;
     name: string;
@@ -51,8 +51,8 @@ export function previewGoalPurchase(
 
   return {
     actualAmountCents,
-    fromSavingsCents: funding.fromSavingsCents,
-    budgetImpactCents: funding.fromDailyBudgetCents,
+    fromSavings: funding.fromSavings,
+    fromAllowance: funding.fromAllowance,
     progressLosses: losses.map(({ goal, lostCents, allocatedCentsAfter }) => ({
       goalId: goal._id,
       name: goal.name,

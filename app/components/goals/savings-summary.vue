@@ -1,48 +1,50 @@
 <script setup lang="ts">
 import type { FunctionReturnType } from "convex/server";
-import { api } from "@generated/api";
+import type { api } from "@generated/api";
+import { formatCents } from "~~/shared/utils/money-cents";
 
-type SavingsSummary = FunctionReturnType<typeof api.savings.getSummary>;
-
-defineProps<{
-  summary: SavingsSummary;
-  nextItemName?: string;
-}>();
+defineProps<{ summary: FunctionReturnType<typeof api.savings.getSummary> }>();
 </script>
 
 <template>
-  <section aria-label="Savings summary">
-    <div>
-      <div>
-        <h2>Savings</h2>
-        <p>Money your household has set aside for planned purchases.</p>
-      </div>
-
-      <p v-if="nextItemName">Next: {{ nextItemName }}</p>
+  <dl class="plan-balances" aria-label="Money you can plan with">
+    <div class="l-card card">
+      <dt>Savings</dt>
+      <dd>
+        {{ formatCents(summary.balance)
+        }}<span
+          >Your separate pool. It changes only when you add, withdraw or move leftover budget
+          in.</span
+        >
+      </dd>
     </div>
-
-    <dl>
-      <div>
-        <dt>Available savings</dt>
-        <dd>
-          {{ formatCents(summary.availableSavingsCents) }}
-        </dd>
-      </div>
-
-      <div>
-        <dt>Estimated savings from today</dt>
-        <dd>
-          {{ formatCents(summary.projectedEndOfDayContributionCents) }}
-        </dd>
-        <p>An estimate until today closes.</p>
-      </div>
-    </dl>
-
-    <div v-if="summary.recoveryAmountCents > 0n">
-      <h3>Savings shortfall</h3>
-      <p>
-        Your next {{ formatCents(summary.recoveryAmountCents) }} of unused budget will cover this.
-      </p>
-    </div>
-  </section>
+  </dl>
 </template>
+
+<style scoped>
+.plan-balances {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
+  gap: 0.65rem;
+  margin: 0;
+}
+.plan-balances dt {
+  color: var(--color-muted);
+  font-size: 0.8rem;
+  font-weight: 750;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.plan-balances dd {
+  margin: 0;
+  font-size: clamp(1.35rem, 4cqi, 2rem);
+  font-weight: 800;
+  overflow-wrap: anywhere;
+}
+.plan-balances dd span {
+  display: block;
+  font-weight: 400;
+  color: var(--color-muted);
+  font-size: 0.85rem;
+}
+</style>

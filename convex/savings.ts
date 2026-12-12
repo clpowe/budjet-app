@@ -4,11 +4,7 @@ import { requireHouseholdMember } from "./lib/household_access";
 import { getSavingsSnapshot, listSavingsHistory } from "./lib/savings_account";
 
 export const savingsSummaryValidator = v.object({
-  positionCents: v.int64(),
-  availableSavingsCents: v.int64(),
-  recoveryAmountCents: v.int64(),
-  todayOverageAdjustmentCents: v.int64(),
-  projectedEndOfDayContributionCents: v.int64(),
+  balance: v.int64(),
 });
 
 export const getSummary = query({
@@ -21,26 +17,21 @@ export const getSummary = query({
 
 export async function readSavingsSummary(ctx: QueryCtx, now: number) {
   const { household } = await requireHouseholdMember(ctx);
-  const savings = await getSavingsSnapshot(ctx, household, now);
+  const { balance } = await getSavingsSnapshot(ctx, household, now);
 
-  return {
-    positionCents: savings.positionCents,
-    availableSavingsCents: savings.availableCents,
-    recoveryAmountCents: savings.shortfallCents,
-    todayOverageAdjustmentCents: savings.todayOverageAdjustmentCents,
-    projectedEndOfDayContributionCents: savings.projectedEndOfDayContributionCents,
-  };
+  return { balance };
 }
 
 export const savingsHistoryValidator = v.array(
   v.object({
     localDate: v.string(),
-    balanceCents: v.int64(),
+    balance: v.int64(),
   }),
 );
 
 /**
- * Savings balance at the end of each closed day in the last `days` (1 to 366). Today is not included; read it from `getSummary`.
+ * Savings balance at the end of each closed day in the last `days` (1 to 366), from the
+ * first transfer on. Today is not included; read it from `getSummary`.
  */
 export const getHistory = query({
   args: {

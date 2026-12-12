@@ -57,7 +57,7 @@ async function openUndoDialog(goalId: Id<"goals">) {
     </p>
 
     <article v-for="item in items" :key="item._id" class="panel l-stack">
-      <div class="actions">
+      <div class="l-actions">
         <div>
           <h3>{{ item.name }}</h3>
           <p>Purchased {{ purchaseDateLabel(item.purchasedAt) }}</p>
@@ -68,7 +68,7 @@ async function openUndoDialog(goalId: Id<"goals">) {
 
       <p>Estimated cost: {{ formatCents(item.estimatedCostCents) }}</p>
 
-      <NuxtLink v-if="item.expenseId" :to="`/monthly?expense=${item.expenseId}`">
+      <NuxtLink v-if="item.expenseId" :to="`/spending?expense=${item.expenseId}`">
         View linked ledger entry
       </NuxtLink>
 
@@ -105,7 +105,7 @@ async function openUndoDialog(goalId: Id<"goals">) {
           This removes the linked expense and restores {{ item.name }} to the bottom of Saving for.
         </p>
 
-        <div class="actions">
+        <div class="l-actions">
           <button
             type="button"
             :aria-label="`Confirm undo ${item.name} purchase`"

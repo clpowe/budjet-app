@@ -3,7 +3,7 @@ import type { FunctionArgs } from "convex/server";
 import { computed, ref, useId, watch } from "vue";
 import { VueDraggable } from "vue-draggable-plus";
 import type { Doc, Id } from "@generated/dataModel";
-import type { GoalStatus } from "../../utils/goal-status";
+
 import GoalsItem from "./item.vue";
 import type { ActiveAllocation } from "../../utils/goal-allocations";
 import type { api } from "~~/convex/_generated/api";
@@ -16,6 +16,8 @@ const props = withDefaults(
     items: Goal[];
     allocations?: ActiveAllocation[];
     reorderable?: boolean;
+    selectedId?: Id<"goals">;
+    formatTargetDate?: (date: Date) => string;
     reorderPending?: boolean;
     reorderError?: string;
   }>(),
@@ -29,15 +31,7 @@ const props = withDefaults(
 
 const emit = defineEmits<{
   (event: "reorder", order: FunctionArgs<typeof api.goals.reorder>): void;
-  (event: "edit", item: Goal): void;
-  (event: "purchase", item: Goal): void;
-  (
-    event: "change-status",
-    value: {
-      goalId: Id<"goals">;
-      status: GoalStatus;
-    },
-  ): void;
+  (event: "select", item: Goal): void;
 }>();
 
 const headingId = useId();
@@ -146,9 +140,7 @@ function moveItem(goalId: Id<"goals">, direction: -1 | 1) {
           {{ title }}
         </h2>
 
-        <p v-if="reorderable" :id="instructionsId">
-          Drag a handle or use the Move up and Move down buttons.
-        </p>
+        <p v-if="reorderable" :id="instructionsId">Drag to reorder or use the arrow buttons.</p>
       </div>
 
       <p v-if="reorderPending" role="status" aria-live="polite">Saving order…</p>
@@ -164,16 +156,17 @@ function moveItem(goalId: Id<"goals">, direction: -1 | 1) {
       v-else
       v-model="localItems"
       tag="div"
+      class="plan-rows"
       handle=".goal-drag-handle"
       :animation="150"
       :disabled="!reorderable || reorderPending"
       @start="onDragStart"
       @end="onDragEnd"
     >
-      <div class="l-stack" v-for="(item, index) in localItems" :key="item._id">
+      <div class="plan-row-group" v-for="(item, index) in localItems" :key="item._id">
         <button
-          v-if="reorderable"
-          class="goal-drag-handle"
+          v-if="reorderable && localItems.length > 1"
+          class="goal-drag-handle button"
           type="button"
           :disabled="reorderPending"
           :aria-label="`Drag ${item.name} to reorder`"
@@ -184,6 +177,12 @@ function moveItem(goalId: Id<"goals">, direction: -1 | 1) {
 
         <GoalsItem
           :item="item"
+          :selected="selectedId === item._id"
+          :target-date="
+            item.targetDate === undefined
+              ? undefined
+              : formatTargetDate?.(new Date(item.targetDate))
+          "
           :allocation="allocationsByItem.get(item._id)"
           :reorderable="reorderable"
           :reorder-pending="reorderPending"
@@ -191,11 +190,29 @@ function moveItem(goalId: Id<"goals">, direction: -1 | 1) {
           :is-last="index === localItems.length - 1"
           @move-up="moveItem($event, -1)"
           @move-down="moveItem($event, 1)"
-          @edit="emit('edit', $event)"
-          @purchase="emit('purchase', $event)"
-          @change-status="emit('change-status', $event)"
+          @select="emit('select', $event)"
         />
       </div>
     </VueDraggable>
   </section>
 </template>
+
+<style scoped>
+.plan-rows {
+  display: grid;
+  gap: 0.75rem;
+}
+.plan-row-group {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: stretch;
+  gap: 0.35rem;
+}
+.plan-row-group:has(.goal-drag-handle) {
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+}
+.goal-drag-handle {
+  cursor: grab;
+}
+</style>

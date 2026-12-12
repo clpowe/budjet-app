@@ -11,8 +11,6 @@ const totalPaymentDollars = computed(() =>
       subtitle="Sum of every debt payment"
       :amount="totalPaymentDollars"
     >
-      <template #items> </template>
-      <template #actions> </template>
     </app-main-card>
     <debts-add />
     <debts-list />

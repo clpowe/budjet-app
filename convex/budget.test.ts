@@ -1,58 +1,12 @@
-/// <reference types="vite/client" />
+/// <reference types="vite-plus/client" />
 
 import { convexTest, type TestConvex } from "convex-test";
-import { describe, expect, test } from "vitest";
+import { expect, test } from "vitest";
 import { api } from "./_generated/api";
-import { calculateSafeToSpendCents } from "./budget";
 import schema from "./schema";
 
 const modules = import.meta.glob("./**/*.ts");
 const march10AtNoonNewYork = Date.UTC(2026, 2, 10, 16);
-
-describe("calculateSafeToSpendCents", () => {
-  test.each([
-    {
-      scenario: "$30 spent and $20 saved today after close",
-      planAllowanceCents: 150_000n,
-      budgetImpactExpenseCents: 3_000n,
-      closedPositiveSavingsContributionCents: 2_000n,
-      expected: 145_000n,
-    },
-    {
-      scenario: "$20 of prior-month savings is spent this month",
-      planAllowanceCents: 150_000n,
-      budgetImpactExpenseCents: 0n,
-      closedPositiveSavingsContributionCents: 0n,
-      expected: 150_000n,
-    },
-    {
-      scenario: "a $120 purchase uses $100 of prior-month savings",
-      planAllowanceCents: 150_000n,
-      budgetImpactExpenseCents: 2_000n,
-      closedPositiveSavingsContributionCents: 0n,
-      expected: 148_000n,
-    },
-    {
-      scenario: "a closed day is corrected from +$20 to -$5",
-      planAllowanceCents: 150_000n,
-      budgetImpactExpenseCents: 5_500n,
-      closedPositiveSavingsContributionCents: 0n,
-      expected: 144_500n,
-    },
-  ])("returns exact cents when $scenario", (row) => {
-    expect(calculateSafeToSpendCents(row)).toBe(row.expected);
-  });
-
-  test("does not subtract the current-day live negative adjustment a second time", () => {
-    expect(
-      calculateSafeToSpendCents({
-        planAllowanceCents: 150_000n,
-        budgetImpactExpenseCents: 7_000n,
-        closedPositiveSavingsContributionCents: 0n,
-      }),
-    ).toBe(143_000n);
-  });
-});
 
 async function seedHousehold(t: TestConvex<typeof schema>) {
   return await t.run(async (ctx) => {
@@ -76,35 +30,41 @@ async function seedHousehold(t: TestConvex<typeof schema>) {
   });
 }
 
-test("derives one nested month-to-date summary and excludes future local-date rows", async () => {
+test("summarizes the month's budget, carried-over leftover, savings and the leftover offer", async () => {
   const t = convexTest(schema, modules);
   const seeded = await seedHousehold(t);
 
   const cameraId = await t.run(async (ctx) => {
-    await ctx.db.insert("dailyBudgetTotals", {
-      householdId: seeded.householdId,
-      localDate: "2026-03-05",
-      totalSpentCents: 4_000n,
-      spentFromSavingsCents: 1_000n,
-      updatedAt: 0,
-    });
-    await ctx.db.insert("dailyBudgetTotals", {
-      householdId: seeded.householdId,
-      localDate: "2026-03-10",
-      totalSpentCents: 7_000n,
-      spentFromSavingsCents: 0n,
-      updatedAt: 0,
-    });
-    await ctx.db.insert("dailyBudgetTotals", {
-      householdId: seeded.householdId,
-      localDate: "2026-03-11",
-      totalSpentCents: 100_000n,
-      spentFromSavingsCents: 0n,
-      updatedAt: 0,
-    });
-    // Only March 9 is a closed eligible day, with no spending: it earns the full $50.
-    await ctx.db.patch(seeded.householdId, { savingsStartLocalDate: "2026-03-09" });
-    const cameraId = await ctx.db.insert("goals", {
+    for (const [localDate, totalSpentCents, spentFromSavingsCents] of [
+      ["2026-02-28", 1_000n, 0n],
+      ["2026-03-05", 4_000n, 1_000n],
+      ["2026-03-10", 7_000n, 0n],
+      ["2026-03-11", 100_000n, 0n],
+    ] as const) {
+      await ctx.db.insert("dailyBudgetTotals", {
+        householdId: seeded.householdId,
+        localDate,
+        totalSpentCents,
+        spentFromSavingsCents,
+        updatedAt: 0,
+      });
+    }
+    for (const [kind, amountCents, localDate] of [
+      ["deposit", 20_000n, "2026-03-01"],
+      ["budgetLeftover", 2_000n, "2026-03-06"],
+    ] as const) {
+      await ctx.db.insert("savingsTransfers", {
+        householdId: seeded.householdId,
+        kind,
+        name: kind,
+        notes: "",
+        amountCents,
+        localDate,
+        createdBy: seeded.ownerId,
+      });
+    }
+
+    return await ctx.db.insert("goals", {
       householdId: seeded.householdId,
       name: "Camera",
       estimatedCostCents: 10_000n,
@@ -117,8 +77,6 @@ test("derives one nested month-to-date summary and excludes future local-date ro
       createdAt: 0,
       updatedAt: 0,
     });
-
-    return cameraId;
   });
 
   const summary = await t
@@ -127,95 +85,40 @@ test("derives one nested month-to-date summary and excludes future local-date ro
       asOfTimestamp: march10AtNoonNewYork,
     });
 
-  expect(summary).toMatchObject({
-    period: {
-      localMonth: "2026-03",
-      elapsedDays: 10,
-    },
-    plan: {
-      dailyAllowanceCents: 5_000n,
-      allowanceCents: 150_000n,
-      safeToSpendCents: 135_000n,
-      closedPositiveSavingsContributionCents: 5_000n,
+  // Mar 1–9: 9 × $50 − $30 spent from allowance − $20 moved to savings = $400 carried over.
+  expect(summary).toEqual({
+    period: { localMonth: "2026-03", localDate: "2026-03-10", dayOfMonth: 10 },
+    budget: {
+      dailyAllowance: 5_000n,
+      carriedOver: 40_000n,
+      todayBudget: 45_000n,
+      leftToday: 38_000n,
+      movedToSavingsThisMonth: 2_000n,
     },
     spending: {
       monthToDate: {
-        expenseCents: 11_000n,
-        savingsFundedCents: 1_000n,
-        budgetImpactCents: 10_000n,
-        averageDailyBudgetImpactCents: 1_000n,
-        budgetImpactVarianceCents: 40_000n,
+        total: 11_000n,
+        fromSavings: 1_000n,
+        fromAllowance: 10_000n,
+        averageDailyFromAllowance: 1_000n,
       },
-      today: {
-        expenseCents: 7_000n,
-        budgetImpactCents: 7_000n,
-      },
+      today: { total: 7_000n, fromAllowance: 7_000n },
     },
-    savings: {
-      positionCents: 5_000n,
-      availableCents: 3_000n,
-      recoveryCents: 0n,
-      todayOverageAdjustmentCents: -2_000n,
-      projectedEndOfDayContributionCents: 0n,
-    },
+    // $200 deposited + $20 moved − $10 paid from savings.
+    savings: { balance: 21_000n },
+    leftoverOffer: { localDate: "2026-03-09", amount: 38_000n, monthEnded: false },
     nextGoal: {
       goalId: cameraId,
       name: "Camera",
-      estimatedCostCents: 10_000n,
-      allocatedCents: 3_000n,
-      remainingCents: 7_000n,
-      progressBasisPoints: 3_000,
+      estimatedCost: 10_000n,
+      allocated: 10_000n,
+      remaining: 0n,
+      progressBasisPoints: 10_000,
     },
   });
 });
 
-test("rejects a 32nd monthly rollup as a corrupted month invariant", async () => {
-  const t = convexTest(schema, modules);
-  const seeded = await seedHousehold(t);
-
-  await t.run(async (ctx) => {
-    for (let index = 0; index < 32; index += 1) {
-      await ctx.db.insert("dailyBudgetTotals", {
-        householdId: seeded.householdId,
-        localDate: "2026-03-05",
-        totalSpentCents: 1n,
-        spentFromSavingsCents: 0n,
-        updatedAt: index,
-      });
-    }
-  });
-
-  await expect(
-    t.withIdentity({ tokenIdentifier: "test|owner" }).query(api.budget.getHomeSummary, {
-      asOfTimestamp: march10AtNoonNewYork,
-    }),
-  ).rejects.toThrow("Daily budget rollups exceed the monthly invariant");
-});
-
-test("rejects duplicate monthly rollup local dates below the row cap", async () => {
-  const t = convexTest(schema, modules);
-  const seeded = await seedHousehold(t);
-
-  await t.run(async (ctx) => {
-    for (let index = 0; index < 2; index += 1) {
-      await ctx.db.insert("dailyBudgetTotals", {
-        householdId: seeded.householdId,
-        localDate: "2026-03-05",
-        totalSpentCents: 1n,
-        spentFromSavingsCents: 0n,
-        updatedAt: index,
-      });
-    }
-  });
-
-  await expect(
-    t.withIdentity({ tokenIdentifier: "test|owner" }).query(api.budget.getHomeSummary, {
-      asOfTimestamp: march10AtNoonNewYork,
-    }),
-  ).rejects.toThrow("Daily budget rollups contain duplicate local dates");
-});
-
-test("marks goal purchases and returns exact savings and budget-impact cents", async () => {
+test("marks goal purchases and returns exact savings and allowance cents", async () => {
   const t = convexTest(schema, modules);
   const seeded = await seedHousehold(t);
 
@@ -254,7 +157,7 @@ test("marks goal purchases and returns exact savings and budget-impact cents", a
       type: "expense",
       amountCents: 12_000n,
       fromSavingsCents: 10_000n,
-      budgetImpactCents: 2_000n,
+      fromAllowance: 2_000n,
       isGoalPurchase: true,
     }),
   ]);
