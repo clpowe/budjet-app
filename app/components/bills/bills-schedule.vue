@@ -1,11 +1,12 @@
 <script setup lang="ts">
+import { computed } from "vue";
 import { formatCents } from "../../../shared/utils/money-cents";
 import type { ProjectedPayday } from "../../../shared/utils/paydays";
 import type { PlanDoc, TimelineRow } from "../../composables/use-bills-month";
-import { billGutterStatus, dateLabel, money } from "../../utils/bill-format";
+import { billRowStatus, dateLabel, money } from "../../utils/bill-format";
 import BillsDateGutter from "./bills-date-gutter.vue";
 
-defineProps<{
+const props = defineProps<{
   timeline: TimelineRow[];
   obligations: bigint;
   shortMonthLabel: string;
@@ -14,11 +15,47 @@ defineProps<{
 }>();
 
 const emit = defineEmits<{
-  movePayday: [deposit: ProjectedPayday];
   confirmPayday: [deposit: ProjectedPayday];
   editBill: [plan: PlanDoc];
   confirmBill: [plan: PlanDoc];
 }>();
+
+const rows = computed(() =>
+  props.timeline.map((row) => {
+    if (row.kind === "deposit") {
+      const { deposit } = row;
+      return {
+        key: deposit.key,
+        kind: row.kind,
+        date: deposit.date,
+        name: "Payday",
+        amount: deposit.projectedAmount,
+        running: row.running,
+        tone: "payday" as const,
+        label: "",
+        due: deposit.date <= props.today,
+        disabled: false,
+        action: "Confirm deposit",
+        open: () => emit("confirmPayday", deposit),
+        confirm: () => emit("confirmPayday", deposit),
+      };
+    }
+    const { plan, date, preview, amount } = row.event;
+    return {
+      key: plan._id + date,
+      kind: row.kind,
+      date,
+      name: plan.name,
+      amount: plan.amount,
+      running: row.running,
+      ...billRowStatus(date, { hasDueDate: !!plan.date, preview, excluded: !amount }, props.today),
+      disabled: preview,
+      action: plan.amount > 0n ? "Mark received" : "Mark paid",
+      open: () => emit("editBill", plan),
+      confirm: () => emit("confirmBill", plan),
+    };
+  }),
+);
 </script>
 
 <template>
@@ -31,139 +68,48 @@ const emit = defineEmits<{
     </div>
 
     <section class="entries c-stack">
-      <p v-if="!timeline.length" class="empty">No outstanding entries this month.</p>
+      <p v-if="!rows.length" class="empty">No outstanding entries this month.</p>
 
-      <template
-        v-for="row in timeline"
-        :key="row.kind === 'deposit' ? row.deposit.key : row.event.plan._id + row.event.date"
+      <article
+        v-for="row in rows"
+        :key="row.key"
+        class="entry"
+        :class="{ deposit: row.kind === 'deposit' }"
       >
-        <article v-if="row.kind === 'deposit'" class="deposit">
-          <div class="deposit__row">
-            <BillsDateGutter :date="row.deposit.date" tone="payday" tag="PAYDAY" />
-            <div class="details deposit__details">
-              <span class="entry-label">
-                <strong class="entry-title"
-                  >Payday · {{ dateLabel(row.deposit.date, today) }}</strong
-                >
-                <small class="u-mono"
-                  >Pay period through {{ dateLabel(row.deposit.until, today) }}</small
-                >
-              </span>
-              <span class="entry-values">
-                <strong class="entry-amount positive u-tabular">{{
-                  money(row.deposit.projectedAmount)
-                }}</strong>
-                <small class="u-tabular">
-                  After
-                  <span :class="{ negative: row.running < 0n }">{{
-                    formatCents(row.running)
-                  }}</span>
-                </small>
-              </span>
-            </div>
-          </div>
-          <div class="deposit-actions">
-            <button
-              type="button"
-              class="btn bills__inline-btn"
-              data-variant="secondary"
-              data-size="compact"
-              @click="emit('movePayday', row.deposit)"
-            >
-              Change date
-            </button>
-            <button
-              type="button"
-              class="btn bills__inline-btn"
-              data-variant="primary"
-              data-size="compact"
-              @click="emit('confirmPayday', row.deposit)"
-            >
-              Confirm deposit
-            </button>
-          </div>
-        </article>
+        <button type="button" class="details" :disabled="row.disabled" @click="row.open">
+          <BillsDateGutter as="span" compact :date="row.date" :tone="row.tone" />
 
-        <article
-          v-else
-          class="entry"
-          :data-state="
-            row.event.date < today && row.event.plan.date
-              ? 'overdue'
-              : row.event.date === today
-                ? 'today'
-                : undefined
-          "
+          <span class="entry-label">
+            <strong class="entry-title">{{ row.name }}</strong>
+            <span class="u-visually-hidden">{{ dateLabel(row.date, today) }}</span>
+            <span class="entry-line u-tabular">
+              <span class="entry-amount" :class="{ positive: row.amount > 0n }">{{
+                money(row.amount)
+              }}</span>
+              <span v-if="row.label" class="entry-status" :class="`entry-status--${row.tone}`">{{
+                row.label
+              }}</span>
+            </span>
+          </span>
+
+          <span v-if="!row.due && !past" class="entry-after u-tabular">
+            <small>Balance after</small>
+            <span :class="{ negative: row.running < 0n }">{{ formatCents(row.running) }}</span>
+          </span>
+        </button>
+
+        <button
+          v-if="row.due"
+          type="button"
+          class="btn entry-confirm"
+          data-variant="secondary"
+          data-size="compact"
+          :aria-label="`${row.action} · ${row.name}`"
+          @click="row.confirm"
         >
-          <div class="entry__row">
-            <BillsDateGutter
-              :date="row.event.date"
-              :tone="billGutterStatus(row.event.date, !!row.event.plan.date, today).state"
-              :tag="billGutterStatus(row.event.date, !!row.event.plan.date, today).text"
-            />
-
-            <button
-              type="button"
-              class="details"
-              :disabled="row.event.preview"
-              @click="emit('editBill', row.event.plan)"
-            >
-              <span class="entry-label">
-                <strong class="entry-title">{{ row.event.plan.name }}</strong>
-                <small :class="{ negative: row.event.date < today && row.event.plan.date }">
-                  {{
-                    row.event.date < today && row.event.plan.date
-                      ? "Overdue · "
-                      : row.event.date === today
-                        ? "Today · "
-                        : ""
-                  }}{{
-                    row.event.plan.date
-                      ? dateLabel(row.event.date, today)
-                      : dateLabel(row.event.date, today) + " payday · No due date"
-                  }}{{ row.event.preview ? " · Forecast" : "" }}
-                </small>
-                <small v-if="row.event.plan.frequency !== 'Never'" class="u-mono">
-                  {{ row.event.plan.frequency }}
-                </small>
-                <small v-if="row.event.amount === 0n">Excluded until received</small>
-                <small v-if="row.event.plan.notes">{{ row.event.plan.notes }}</small>
-              </span>
-              <span class="entry-values">
-                <strong
-                  class="entry-amount u-tabular"
-                  :class="{ positive: row.event.plan.amount > 0n }"
-                >
-                  {{ money(row.event.plan.amount) }}
-                </strong>
-                <small v-if="!past" class="u-tabular">
-                  After
-                  <span :class="{ negative: row.running < 0n }">{{
-                    formatCents(row.running)
-                  }}</span>
-                </small>
-              </span>
-            </button>
-          </div>
-
-          <div v-if="!row.event.preview" class="entry__footer">
-            <button
-              type="button"
-              class="btn bills__inline-btn confirm"
-              data-variant="secondary"
-              data-size="compact"
-              :aria-label="
-                (row.event.plan.amount > 0n ? 'Mark received' : 'Mark paid') +
-                ' · ' +
-                row.event.plan.name
-              "
-              @click="emit('confirmBill', row.event.plan)"
-            >
-              {{ row.event.plan.amount > 0n ? "Mark received" : "Mark paid" }}
-            </button>
-          </div>
-        </article>
-      </template>
+          {{ row.action }}
+        </button>
+      </article>
     </section>
   </section>
 </template>
@@ -178,10 +124,6 @@ const emit = defineEmits<{
   .bills__section-head {
     flex-wrap: wrap;
     gap: var(--space-xs) var(--space-md);
-  }
-
-  .bills__inline-btn {
-    min-height: 44px;
   }
 
   .entries {
@@ -199,47 +141,30 @@ const emit = defineEmits<{
     font-size: var(--text-body);
   }
 
-  .entry,
-  .deposit {
+  .entry {
+    display: flex;
+    align-items: center;
+    min-width: 0;
+    min-height: 62px;
+    overflow: hidden;
     background-color: var(--bg-surface);
     border: 1px solid var(--border-default);
     border-radius: var(--radius-md);
     box-shadow: var(--shadow-card);
-    min-width: 0;
-  }
-
-  .entry[data-state="overdue"] {
-    border-color: var(--border-danger);
-  }
-
-  .entry[data-state="today"] {
-    border-color: var(--border-ink);
-  }
-
-  .deposit {
-    border-color: var(--border-payday);
-    background-color: var(--bg-payday-soft);
-  }
-
-  .entry__row,
-  .deposit__row {
-    display: grid;
-    grid-template-columns: 64px minmax(0, 1fr);
-    align-items: stretch;
   }
 
   .details {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    align-items: start;
-    gap: var(--space-sm) var(--space-md);
-    width: 100%;
-    padding: var(--space-md) var(--space-lg);
+    grid-template-columns: 48px minmax(0, 1fr) auto;
+    align-items: center;
+    align-self: stretch;
+    flex: 1;
+    min-width: 0;
+    padding: 0;
     background: transparent;
     border: 0;
     text-align: start;
     color: var(--text-primary);
-    min-width: 0;
   }
 
   .details:disabled {
@@ -247,51 +172,80 @@ const emit = defineEmits<{
     cursor: default;
   }
 
+  /* The card clips its corners, so keep the focus ring inside it. */
+  .details:focus-visible {
+    outline-offset: -2px;
+  }
+
   @media (hover: hover) {
-    button.details:not(:disabled):hover {
+    .details:not(:disabled):hover {
       background-color: var(--bg-subtle);
     }
   }
 
-  .entry-label,
-  .entry-values {
+  .entry-label {
     display: grid;
     gap: 2px;
     min-width: 0;
-  }
-
-  .entry-values {
-    text-align: end;
-    white-space: nowrap;
+    padding: var(--space-sm) var(--space-md);
   }
 
   .entry-title {
     font-size: var(--text-card-title);
     font-weight: 600;
-    color: var(--text-primary);
-    line-height: 1.25;
+    line-height: 1.33;
+  }
+
+  .entry-line {
+    display: flex;
+    flex-wrap: wrap;
+    column-gap: var(--space-sm);
+    font-family: var(--font-mono);
+    font-size: 0.8125rem;
+    font-weight: 500;
+    line-height: 1.3;
   }
 
   .entry-amount {
+    white-space: nowrap;
+  }
+
+  .entry-status {
+    color: var(--text-muted);
+  }
+
+  .entry-status--overdue {
+    color: var(--text-danger);
+  }
+
+  .entry-status--today {
+    color: var(--text-accent);
+  }
+
+  .entry-after {
+    display: grid;
+    gap: 2px;
+    justify-items: end;
+    padding-inline-end: var(--space-md);
     font-family: var(--font-mono);
-    font-size: var(--text-card-title);
-    font-weight: 700;
-    color: var(--text-primary);
+    font-size: 0.8125rem;
+    line-height: 1.3;
+    white-space: nowrap;
+    color: var(--text-muted);
   }
 
-  .entry__footer,
-  .deposit-actions {
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: flex-end;
-    gap: var(--space-sm);
-    padding: var(--space-sm) var(--space-md);
-    border-top: 1px solid var(--border-subtle);
+  .entry-after small {
+    font-size: var(--text-overline);
   }
 
-  .deposit-actions {
-    justify-content: space-between;
-    border-top-color: var(--border-payday);
+  .entry-confirm {
+    flex-shrink: 0;
+    min-height: 44px;
+    margin: var(--space-sm) var(--space-md) var(--space-sm) 0;
+    font-family: var(--font-body);
+    font-size: 0.8125rem;
+    letter-spacing: 0;
+    text-transform: none;
   }
 
   .negative {
@@ -302,19 +256,30 @@ const emit = defineEmits<{
     color: var(--text-payday);
   }
 
-  @container (width < 22rem) {
-    .entry__row,
-    .deposit__row {
-      grid-template-columns: minmax(0, 1fr);
+  /* Very narrow columns or enlarged text: move the trailing slot below the bill. */
+  @container (width < 16rem) {
+    .entry {
+      flex-wrap: wrap;
     }
 
     .details {
-      grid-template-columns: minmax(0, 1fr);
-      gap: var(--space-xs);
+      flex-basis: 100%;
+      grid-template-columns: 48px minmax(0, 1fr);
     }
 
-    .entry-values {
-      text-align: start;
+    .details > .date-gutter {
+      grid-row: 1 / span 2;
+    }
+
+    .entry-after {
+      grid-column: 2;
+      justify-items: start;
+      padding: 0 var(--space-md) var(--space-sm);
+    }
+
+    .entry-confirm {
+      flex: 1;
+      margin-inline-start: var(--space-md);
     }
   }
 }

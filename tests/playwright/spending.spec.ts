@@ -233,7 +233,8 @@ test("Bills imports schedules, reconciles manually, and never changes Today", as
   const month = page.locator(".month-picker h2");
   const initial = await month.innerText();
   const deposits = await page.locator("article.deposit").count();
-  await expect(page.getByRole("button", { name: "Mark paid · Water" })).toHaveCount(0);
+  const bill = (name: string) => page.locator(".entry .details").filter({ hasText: name });
+  await expect(bill("Water")).toHaveCount(0);
   await page.getByRole("button", { name: "Next month" }).click();
   await expect(month).not.toHaveText(initial);
   await expect(page.locator(".account__top")).toContainText("Carryover");
@@ -244,11 +245,12 @@ test("Bills imports schedules, reconciles manually, and never changes Today", as
   await expect(page.locator(".balance")).toHaveText(carryover);
   await expect(page.locator(".allowance-ruler--payday")).toContainText("PROJECTED LEFT");
   await expect(page.locator(".recommended")).toHaveText("$2,700.00");
-  await expect(page.getByRole("button", { name: "Mark paid · Water" })).toBeVisible();
+  await expect(bill("Water")).toBeEnabled();
   await page.getByRole("button", { name: "Previous month" }).click();
   await expect(month).toHaveText(initial);
-  await page.getByRole("button", { name: "Mark paid · Phone" }).click();
+  await bill("Phone").click();
   const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: "Mark paid" }).click();
   await dialog.getByLabel("Amount").fill("41.50");
   await dialog.getByRole("button", { name: "Mark paid" }).click();
   await expect(page.locator(".balance")).toHaveText("$358.50");
@@ -364,7 +366,7 @@ test("Bills lets you correct and remove a posted payment without changing the sc
   await page.reload();
   await expect(balance).toHaveText("$400.00");
   await page.getByRole("button", { name: "Next month" }).click();
-  await expect(page.getByRole("button", { name: "Mark paid · Phone" })).toBeVisible();
+  await expect(page.locator(".entry .details").filter({ hasText: "Phone" })).toBeEnabled();
 });
 
 test("narrow screens keep focused actions above navigation and amounts readable at 200%", async ({

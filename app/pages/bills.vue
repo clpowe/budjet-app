@@ -200,7 +200,6 @@ const editor = ref<InstanceType<typeof BillEditor>>();
           :short-month-label="shortMonthLabel"
           :today="today"
           :past="past"
-          @move-payday="paydayEditor?.open('move', $event)"
           @confirm-payday="paydayEditor?.open('confirm', $event)"
           @edit-bill="editor?.open('save', $event)"
           @confirm-bill="editor?.open('confirm', $event)"

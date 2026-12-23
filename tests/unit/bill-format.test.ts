@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
-  billGutterStatus,
+  billRowStatus,
   dateLabel,
   daysBetween,
   gutterParts,
@@ -48,39 +48,50 @@ describe("daysBetween", () => {
   });
 });
 
-describe("billGutterStatus", () => {
+describe("billRowStatus", () => {
   const today = "2026-12-12";
+  const bill = { hasDueDate: true, preview: false, excluded: false };
 
-  it("returns PAYDAY when there is no due date", () => {
-    expect(billGutterStatus("2026-12-15", false, today)).toEqual({
-      text: "PAYDAY",
-      state: "neutral",
+  it("marks overdue and same-day bills as due", () => {
+    expect(billRowStatus("2026-12-10", bill, today)).toEqual({
+      tone: "overdue",
+      label: "overdue",
+      due: true,
+    });
+    expect(billRowStatus("2026-12-12", bill, today)).toEqual({
+      tone: "today",
+      label: "today",
+      due: true,
     });
   });
 
-  it("marks overdue and same-day bills", () => {
-    expect(billGutterStatus("2026-12-10", true, today)).toEqual({
-      text: "OVERDUE",
-      state: "overdue",
-    });
-    expect(billGutterStatus("2026-12-12", true, today)).toEqual({
-      text: "TODAY",
-      state: "today",
+  it("keeps later bills quiet", () => {
+    expect(billRowStatus("2026-12-13", bill, today)).toEqual({
+      tone: "neutral",
+      label: "",
+      due: false,
     });
   });
 
-  it("shows countdown within 30 days and DUE beyond 30 days", () => {
-    expect(billGutterStatus("2026-12-15", true, today)).toEqual({
-      text: "IN 3D",
-      state: "neutral",
+  it("never calls an undated bill overdue but lets it be paid from its payday", () => {
+    const undated = { ...bill, hasDueDate: false };
+    expect(billRowStatus("2026-12-15", undated, today)).toEqual({
+      tone: "neutral",
+      label: "no due date",
+      due: false,
     });
-    expect(billGutterStatus("2027-01-11", true, today)).toEqual({
-      text: "IN 30D",
-      state: "neutral",
+    expect(billRowStatus("2026-12-10", undated, today)).toEqual({
+      tone: "neutral",
+      label: "no due date",
+      due: true,
     });
-    expect(billGutterStatus("2027-01-12", true, today)).toEqual({
-      text: "DUE",
-      state: "neutral",
-    });
+  });
+
+  it("labels forecasts and excluded money, and never makes a forecast due", () => {
+    expect(billRowStatus("2026-12-20", { ...bill, preview: true }, today).label).toBe("forecast");
+    expect(billRowStatus("2026-12-12", { ...bill, preview: true }, today).due).toBe(false);
+    expect(billRowStatus("2026-12-20", { ...bill, excluded: true }, today).label).toBe(
+      "excluded until received",
+    );
   });
 });
