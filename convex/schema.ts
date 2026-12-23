@@ -4,11 +4,50 @@ import { v } from "convex/values";
 import {
   scheduledFields,
   activityFields,
+  factFields,
+  transactionFields,
   paydayFields,
   storedPaydaySettings,
 } from "./lib/bill_fields";
+import { migrationTables } from "./lib/migrationTables";
 
 export default defineSchema({
+  ...migrationTables,
+  /** Overrides of one occurrence ("this") or of a series from a later slot ("following"). */
+  billExceptions: defineTable({
+    householdId: v.id("households"),
+    planId: v.id("billPlans"),
+    slot: v.number(),
+    kind: v.union(v.literal("this"), v.literal("following")),
+    originalDate: v.string(),
+    facts: v.object(factFields),
+  }).index("by_planId_and_slot", ["planId", "slot"]),
+  /** Current state of a corrected activity row. The row itself never changes. */
+  billEntryState: defineTable({
+    householdId: v.id("households"),
+    activityId: v.id("billActivity"),
+    ...transactionFields,
+    revision: v.number(),
+    removed: v.boolean(),
+  }).index("by_activityId", ["activityId"]),
+  /** A manual balance correction. Nothing is inferred paid from it. */
+  billCheckpoints: defineTable({
+    householdId: v.id("households"),
+    activityId: v.id("billActivity"),
+    previous: v.int64(),
+    balance: v.int64(),
+    date: v.string(),
+    accountVersion: v.number(),
+    actorId: v.id("users"),
+    recordedAt: v.number(),
+  }).index("by_householdId_and_accountVersion", ["householdId", "accountVersion"]),
+  billRequests: defineTable({
+    householdId: v.id("households"),
+    requestId: v.string(),
+    fingerprint: v.string(),
+    accountVersion: v.number(),
+    recordedAt: v.number(),
+  }).index("by_householdId_and_requestId", ["householdId", "requestId"]),
   billPaydays: defineTable({ householdId: v.id("households"), ...paydayFields }).index(
     "by_household_and_key",
     ["householdId", "key"],
@@ -17,11 +56,12 @@ export default defineSchema({
     householdId: v.id("households"),
     balance: v.int64(),
     preferences: v.optional(storedPaydaySettings),
+    /** Bumped by every financial write. Absent means 0. */
+    version: v.optional(v.number()),
   }).index("by_household", ["householdId"]),
-  billPlans: defineTable({ householdId: v.id("households"), ...scheduledFields }).index(
-    "by_household",
-    ["householdId"],
-  ),
+  billPlans: defineTable({ householdId: v.id("households"), ...scheduledFields })
+    .index("by_household", ["householdId"])
+    .index("by_household_and_closed", ["householdId", "closed"]),
   billPending: defineTable({
     householdId: v.id("households"),
     name: v.string(),
@@ -31,7 +71,18 @@ export default defineSchema({
   billActivity: defineTable({
     householdId: v.id("households"),
     ...activityFields,
-  }).index("by_household_and_date", ["householdId", "date"]),
+  })
+    .index("by_household_and_date", ["householdId", "date"])
+    .index("by_householdId_and_paydayKey_and_actionType", [
+      "householdId",
+      "paydayKey",
+      "actionType",
+    ])
+    .index("by_householdId_and_pendingId_and_actionType", [
+      "householdId",
+      "pendingId",
+      "actionType",
+    ]),
   users: defineTable({
     identityKey: v.optional(v.string()),
     email: v.string(),

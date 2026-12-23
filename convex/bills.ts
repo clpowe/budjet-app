@@ -1,10 +1,36 @@
-import { v } from "convex/values";
+import { v, type Infer } from "convex/values";
 import { mutation, query, type QueryCtx, type MutationCtx } from "./_generated/server";
-import type { Doc } from "./_generated/dataModel";
+import type { Doc, Id } from "./_generated/dataModel";
 import { requireHouseholdMember, requireHouseholdDoc } from "./lib/household_access";
 import { assertNotFutureLocalDate } from "./lib/local_date_validation";
 import { defaultPaydays, paydayDate, type Preferences } from "../shared/utils/paydays";
-import { transactionFields, paydayFields, paydaySettings, planFields } from "./lib/bill_fields";
+import {
+  transactionFields,
+  paydayFields,
+  paydaySettings,
+  planFields,
+  editScope,
+} from "./lib/bill_fields";
+import {
+  appendActivity,
+  beginWrite,
+  finishWrite,
+  protection,
+  rolloutFor,
+  type BillWrite,
+} from "./lib/billWrite";
+import {
+  baselineFor,
+  effectivePlan,
+  exceptionsFor,
+  factsOf,
+  MAX_EXCEPTIONS,
+  MAX_SLOT_OFFSET,
+  occurrenceAt,
+  occurrencesFrom,
+  originFieldsFor,
+  type Baseline,
+} from "./lib/billSeries";
 import schema from "./schema";
 import { getEffectiveTimeZone } from "../shared/utils/household-time-zone";
 import { getLocalDateKey, addLocalDays } from "../shared/utils/local-date";
@@ -15,6 +41,8 @@ const MAX_BILL_NOTES_LENGTH = 500;
 const MAX_BILL_PLANS = 500;
 const MAX_PENDING_ENTRIES = 500;
 const MAX_PAYDAYS = 2400;
+const MAX_REVIEW_PER_SERIES = 120;
+const MAX_REVIEW_ITEMS = 1000;
 
 const planValidator = schema.tables.billPlans.validator.extend({
   _id: v.id("billPlans"),
@@ -23,15 +51,25 @@ const planValidator = schema.tables.billPlans.validator.extend({
 const activityValidator = schema.tables.billActivity.validator.extend({
   _id: v.id("billActivity"),
   _creationTime: v.number(),
+  /** Set on a corrected row: what it now says. The other fields are as recorded. */
+  current: v.optional(v.object({ ...transactionFields, removed: v.boolean() })),
+});
+const exceptionValidator = schema.tables.billExceptions.validator.extend({
+  _id: v.id("billExceptions"),
+  _creationTime: v.number(),
+});
+const checkpointValidator = schema.tables.billCheckpoints.validator.extend({
+  _id: v.id("billCheckpoints"),
+  _creationTime: v.number(),
 });
 
 async function accountFor(ctx: QueryCtx) {
-  const { household } = await requireHouseholdMember(ctx);
+  const { household, user } = await requireHouseholdMember(ctx);
   const account = await ctx.db
     .query("billAccounts")
     .withIndex("by_household", (q) => q.eq("householdId", household._id))
     .unique();
-  return { account, household };
+  return { account, household, user };
 }
 function preferencesFor(account: Doc<"billAccounts">): Preferences {
   return { ...defaultPaydays, ...account.preferences };
@@ -59,7 +97,18 @@ function validBillText(name: string, notes: string) {
     notes.length <= MAX_BILL_NOTES_LENGTH
   );
 }
-function schedule(plan: BillPlan, today: string, previous?: Schedule | null): Schedule {
+/** Whether `date` is what `anchor` yields in that month, clamped to its last day. */
+function fitsAnchor(date: string, anchor: number) {
+  const day = Number(date.slice(-2));
+  return !date || day === anchor || (day < anchor && addLocalDays(date, 1).endsWith("-01"));
+}
+function schedule(
+  plan: BillPlan,
+  today: string,
+  previous?: Schedule | null,
+  /** Keep the previous month and anchor across a frequency change, if the date still fits it. */
+  keepAnchor = false,
+): Schedule {
   if (plan.date) checkDate(plan.date);
   if (
     !validBillText(plan.name, plan.notes) ||
@@ -70,8 +119,16 @@ function schedule(plan: BillPlan, today: string, previous?: Schedule | null): Sc
   if (!plan.date && plan.frequency !== "Monthly" && plan.frequency !== "Never")
     throw Error("Choose a date");
   const unchanged =
-    previous && previous.date === plan.date && previous.frequency === plan.frequency;
-  const anchor = unchanged ? previous.anchor : Number(plan.date.slice(-2)) || 1;
+    previous &&
+    previous.date === plan.date &&
+    (previous.frequency === plan.frequency ||
+      // Only a month-based schedule clamps; a week-based one just lands on a month end.
+      (keepAnchor &&
+        previous.frequency !== "Weekly" &&
+        previous.frequency !== "Every two weeks" &&
+        fitsAnchor(plan.date, previous.anchor)));
+  // Clearing a date keeps the month and anchor of the bill being edited.
+  const anchor = unchanged ? previous.anchor : Number(plan.date.slice(-2)) || previous?.anchor || 1;
   if (
     plan.frequency === "Twice monthly" &&
     (!plan.secondDay ||
@@ -84,17 +141,92 @@ function schedule(plan: BillPlan, today: string, previous?: Schedule | null): Sc
   return {
     ...plan,
     name: plan.name.trim(),
-    month: unchanged ? previous.month : (plan.date || today).slice(0, 7),
+    month: unchanged
+      ? previous.month
+      : plan.date.slice(0, 7) || previous?.month || today.slice(0, 7),
     anchor,
   };
 }
-const reference = v.object({ id: v.id("billPlans"), revision: v.number() });
+const reference = v.object({
+  id: v.id("billPlans"),
+  revision: v.number(),
+  slot: v.optional(v.number()),
+});
 function plansFor(ctx: QueryCtx, household: Doc<"households">) {
   return ctx.db
     .query("billPlans")
-    .withIndex("by_household", (q) => q.eq("householdId", household._id))
+    .withIndex("by_household_and_closed", (q) =>
+      q.eq("householdId", household._id).eq("closed", undefined),
+    )
     .take(MAX_BILL_PLANS);
 }
+/** Open series as they should be read: review decisions applied, stored rows untouched. */
+async function forecastPlans(
+  ctx: QueryCtx,
+  household: Doc<"households">,
+  baseline: Baseline | null,
+) {
+  const plans = await plansFor(ctx, household);
+  if (!baseline) return plans;
+  const result: Doc<"billPlans">[] = [];
+  for (const plan of plans) {
+    const effective = await effectivePlan(ctx, baseline, plan);
+    if (effective) result.push(effective.plan);
+  }
+  return result;
+}
+
+/** The date a review gave this payday, until the household moves or confirms it itself. */
+async function reviewedPayday(ctx: QueryCtx, baseline: Baseline | null, day: Doc<"billPaydays">) {
+  const item = baseline?.paydays.get(day._id);
+  if (!item || day.amount !== undefined || day.date !== item.sourceDate) return null;
+  // Found by payday, not date: a move is dated when it was made, and moving back onto
+  // the reviewed date must not bring the review decision back.
+  const moved = await ctx.db
+    .query("billActivity")
+    .withIndex("by_householdId_and_paydayKey_and_actionType", (q) =>
+      q.eq("householdId", day.householdId).eq("paydayKey", day.key).eq("actionType", "payday_move"),
+    )
+    .first();
+  if (moved) return null;
+  // Excluded paydays read as a zero deposit, so they never fund the forecast.
+  if (item.excludedFromForecast) return { date: day.date, amount: 0n };
+  return { date: item.verifiedStartSlot ?? day.date, amount: undefined };
+}
+
+/** Deposits a review linked to a payday and that still stand, by payday key. */
+async function linkedDeposits(ctx: QueryCtx, baseline: Baseline | null) {
+  const deposits = new Map<string, { date: string; amount: bigint }>();
+  for (const [sourceId, item] of baseline?.links ?? []) {
+    const id = ctx.db.normalizeId("billActivity", sourceId);
+    if (!item.matchedPaydayKey || !id) continue;
+    const entry = await ctx.db.get("billActivity", id);
+    const state = await entryState(ctx, id);
+    if (!entry || state?.removed) continue;
+    const { date, amount } = state ?? entry;
+    deposits.set(item.matchedPaydayKey, { date, amount });
+  }
+  return deposits;
+}
+
+async function fundingRecords(
+  ctx: QueryCtx,
+  baseline: Baseline | null,
+  days: Doc<"billPaydays">[],
+) {
+  const records = new Map<string, { key: string; date: string; amount?: bigint }>();
+  for (const day of days) {
+    const { date, amount } = (await reviewedPayday(ctx, baseline, day)) ?? day;
+    records.set(day.key, { key: day.key, date, amount });
+  }
+  // A linked deposit is already in the balance, so its payday must not be projected again.
+  // It outranks a reviewed exclusion, but never a stored confirmation.
+  for (const [key, deposit] of await linkedDeposits(ctx, baseline))
+    if (days.find((day) => day.key === key)?.amount === undefined)
+      records.set(key, { key, ...deposit });
+  return [...records.values()];
+}
+
 // Older confirmations stored the scheduled payday in the notes, without a key.
 // Never infer a link from user-editable text on new or previously edited rows.
 function legacyPaydayDate(item: Doc<"billActivity">) {
@@ -124,12 +256,24 @@ export const view = query({
       ),
       plans: v.array(planValidator),
       activity: v.array(activityValidator),
+      accountVersion: v.optional(v.number()),
+      rollout: v.optional(
+        v.union(
+          v.literal("legacy"),
+          v.literal("migrating"),
+          v.literal("review"),
+          v.literal("active"),
+          v.literal("paused"),
+        ),
+      ),
+      exceptions: v.optional(v.array(exceptionValidator)),
     }),
   ),
   handler: async (ctx, { limit }) => {
     const { household, account } = await accountFor(ctx);
     if (!account) return null;
-    const plans = await plansFor(ctx, household);
+    const baseline = await baselineFor(ctx, household);
+    const plans = await forecastPlans(ctx, household, baseline);
     const posted = await ctx.db
       .query("billActivity")
       .withIndex("by_household_and_date", (q) => q.eq("householdId", household._id))
@@ -149,24 +293,164 @@ export const view = query({
       .withIndex("by_household_and_key", (q) => q.eq("householdId", household._id))
       .take(MAX_PAYDAYS + 1);
     if (days.length > MAX_PAYDAYS) throw Error("Too many paydays");
-    const activity = posted.map((item) => {
+    const rollout = await rolloutFor(ctx, household);
+    const exceptions: Doc<"billExceptions">[] = [];
+    if (rollout) for (const plan of plans) exceptions.push(...(await exceptionsFor(ctx, plan)));
+    const activity = [];
+    for (let item of posted) {
+      const link = baseline?.links.get(item._id);
       const date = legacyPaydayDate(item);
-      if (!date) return item;
-      const paydayKey = days.find((day) => day.date === date && day.amount === item.amount)?.key;
-      return { ...item, paydayKey };
-    });
+      if (link) item = { ...item, paydayKey: link.matchedPaydayKey };
+      else if (date) {
+        const paydayKey = days.find((day) => day.date === date && day.amount === item.amount)?.key;
+        item = { ...item, paydayKey };
+      }
+      const state = rollout ? await entryState(ctx, item._id) : null;
+      if (!state) {
+        activity.push(item);
+        continue;
+      }
+      const { name, notes, amount, date: on, removed, revision } = state;
+      activity.push({
+        ...item,
+        revision,
+        current: { name, notes, amount, date: on, removed },
+      });
+    }
     const creationTime = Math.floor(account._creationTime);
     const funding = {
       preferences: preferencesFor(account),
       since: getLocalDateKey(creationTime, getEffectiveTimeZone(household, creationTime)),
-      records: days.map(({ key, date, amount }) => ({ key, date, amount })),
+      records: await fundingRecords(ctx, baseline, days),
     };
-    return { balance: account.balance, postedBalance, pending, plans, activity, funding };
+    // Typed optional so clients built against the legacy shape stay valid.
+    const protectedState: {
+      accountVersion?: number;
+      rollout?: "legacy" | "migrating" | "review" | "active" | "paused";
+      exceptions?: Doc<"billExceptions">[];
+    } = {
+      accountVersion: account.version ?? 0,
+      rollout: rollout?.status ?? "legacy",
+      exceptions,
+    };
+    return {
+      balance: account.balance,
+      postedBalance,
+      pending,
+      plans,
+      activity,
+      funding,
+      ...protectedState,
+    };
   },
 });
 
+/**
+ * Payments still unresolved at the latest manual balance correction, for the
+ * household to review one by one. Reading this resolves nothing.
+ */
+export const checkpointReview = query({
+  args: {},
+  returns: v.union(
+    v.null(),
+    v.object({
+      checkpoint: checkpointValidator,
+      /** True when the list was cut off, so more may be owed than is shown. */
+      incomplete: v.boolean(),
+      /** Every occurrence due by the checkpoint, oldest first. */
+      unresolved: v.array(
+        v.object({
+          planId: v.id("billPlans"),
+          revision: v.number(),
+          slot: v.number(),
+          name: v.string(),
+          originalDate: v.string(),
+          date: v.string(),
+          /** The only due date an undated bill has. */
+          month: v.string(),
+          amount: v.int64(),
+          /** Later occurrences of this series are also due. */
+          more: v.boolean(),
+        }),
+      ),
+      pending: v.array(v.id("billPending")),
+    }),
+  ),
+  handler: async (ctx) => {
+    const { household } = await accountFor(ctx);
+    // A reversed correction verified nothing, and a revised one verified its new amount.
+    // The stored row and its links stay as recorded.
+    let checkpoint: Doc<"billCheckpoints"> | null = null;
+    for await (const row of ctx.db
+      .query("billCheckpoints")
+      .withIndex("by_householdId_and_accountVersion", (q) => q.eq("householdId", household._id))
+      .order("desc")) {
+      const state = await entryState(ctx, row.activityId);
+      if (state?.removed) continue;
+      checkpoint = state ? { ...row, date: state.date, balance: row.previous + state.amount } : row;
+      break;
+    }
+    if (!checkpoint) return null;
+    const month = checkpoint.date.slice(0, 7);
+    const isDue = (item: Schedule) =>
+      item.date ? item.date <= checkpoint.date : item.month <= month;
+    const unresolved = [];
+    let incomplete = false;
+    for (const plan of await forecastPlans(ctx, household, await baselineFor(ctx, household))) {
+      const exceptions = await exceptionsFor(ctx, plan);
+      const cursor = plan.slot ?? 0;
+      const lastException = Math.max(cursor, ...exceptions.map((row) => row.slot));
+      const due = [];
+      let cut = false;
+      for (const occurrence of occurrencesFrom(plan, exceptions)) {
+        const { slot, series, effective, originalDate } = occurrence;
+        // Past the last override the schedule only moves forward.
+        if (slot > lastException && !isDue(series)) break;
+        if (effective.amount < 0n && isDue(effective)) {
+          const { name, date, month: dueMonth, amount } = effective;
+          if (due.length === MAX_REVIEW_PER_SERIES) cut = true;
+          else due.push({ slot, name, originalDate, date, month: dueMonth, amount });
+        }
+        if (slot - cursor === MAX_SLOT_OFFSET && series.amount < 0n && isDue(series)) cut = true;
+        if (cut) break;
+      }
+      incomplete ||= cut;
+      for (const [index, item] of due.entries())
+        unresolved.push({
+          ...item,
+          planId: plan._id,
+          revision: plan.revision,
+          more: cut || index < due.length - 1,
+        });
+    }
+    unresolved.sort(
+      (a, b) =>
+        (a.date || a.month).localeCompare(b.date || b.month) ||
+        a.planId.localeCompare(b.planId) ||
+        a.slot - b.slot,
+    );
+    if (unresolved.length > MAX_REVIEW_ITEMS) {
+      incomplete = true;
+      unresolved.length = MAX_REVIEW_ITEMS;
+    }
+    const holds = await ctx.db
+      .query("billPending")
+      .withIndex("by_household", (q) => q.eq("householdId", household._id))
+      .take(MAX_PENDING_ENTRIES);
+    return { checkpoint, incomplete, unresolved, pending: holds.map((item) => item._id) };
+  },
+});
+
+function entryState(ctx: QueryCtx, activityId: Id<"billActivity">) {
+  return ctx.db
+    .query("billEntryState")
+    .withIndex("by_activityId", (q) => q.eq("activityId", activityId))
+    .unique();
+}
+
 export const openAccount = mutation({
   args: {
+    protect: v.optional(protection),
     balance: v.int64(),
     bills: v.array(
       v.object({
@@ -179,163 +463,619 @@ export const openAccount = mutation({
     ),
   },
   returns: v.null(),
-  handler: async (ctx, { balance, bills }) => {
-    const { account, household } = await accountFor(ctx);
+  handler: async (ctx, { protect, ...args }) => {
+    const { balance, bills } = args;
+    const { account, household, user } = await accountFor(ctx);
+    const write = await beginWrite(ctx, {
+      household,
+      user,
+      account: null,
+      operation: "openAccount",
+      args: { ...args, protect },
+      protect,
+    });
+    if (!write) return null;
     if (account || bills.length > MAX_BILL_PLANS) throw Error("Cannot open account");
     const householdId = household._id;
-    const today = localToday(household);
-    await ctx.db.insert("billAccounts", { householdId, balance });
-    await ctx.db.insert("billActivity", {
-      householdId,
-      name: "Opening balance",
-      notes: "",
-      amount: balance,
-      date: today,
-      revision: 0,
-      included: false,
-    });
+    const today = localToday(household, write.now);
+    const accountId = await ctx.db.insert("billAccounts", { householdId, balance });
+    await appendActivity(
+      ctx,
+      write,
+      {
+        name: "Opening balance",
+        notes: "",
+        amount: balance,
+        date: today,
+        revision: 0,
+        included: false,
+      },
+      { actionType: "opening", impact: balance },
+    );
     for (const { paid, ...bill } of bills) {
       if (bill.amount >= 0n) throw Error("Invalid amount");
       const plan = schedule({ ...bill, frequency: "Monthly", payday: false }, today);
-      if (paid)
-        await ctx.db.insert("billActivity", {
-          ...bill,
-          householdId,
-          date: today,
-          included: true,
-          revision: 0,
-        });
       const pending = paid ? nextBill(plan) : plan;
-      if (pending) await ctx.db.insert("billPlans", { ...pending, householdId, revision: 0 });
+      const planId =
+        pending &&
+        (await ctx.db.insert("billPlans", {
+          ...pending,
+          householdId,
+          revision: 0,
+          ...(write.active && paid && { slot: 1 }),
+        }));
+      if (paid)
+        await appendActivity(
+          ctx,
+          write,
+          { ...bill, date: today, included: true, revision: 0 },
+          {
+            actionType: "imported_payment",
+            impact: 0n,
+            planId: planId ?? undefined,
+            slot: 0,
+            originalDate: bill.date,
+          },
+        );
     }
+    await finishWrite(ctx, write, accountId);
     return null;
   },
 });
+/** Moves the recorded balance and appends the matching activity row. */
 async function post(
   ctx: MutationCtx,
-  household: Doc<"households">,
+  write: BillWrite,
   account: Doc<"billAccounts">,
   entry: { name: string; amount: bigint; date: string; notes: string; paydayKey?: string },
-  now: number,
+  audit: Parameters<typeof appendActivity>[3],
 ) {
-  checkPostingDate(household, entry.date, now, "Invalid transaction");
+  checkPostingDate(write.household, entry.date, write.now, "Invalid transaction");
   if (!entry.amount) throw Error("Invalid transaction");
   const balance = account.balance + entry.amount;
   if (BigInt.asIntN(64, balance) !== balance) throw Error("Balance out of range");
   await ctx.db.patch("billAccounts", account._id, { balance });
-  await ctx.db.insert("billActivity", {
-    ...entry,
-    householdId: account.householdId,
-    revision: 0,
-    included: false,
-  });
+  return await appendActivity(
+    ctx,
+    write,
+    { ...entry, revision: 0, included: false },
+    { impact: entry.amount, ...audit },
+  );
 }
 export const correctBalance = mutation({
-  args: { previous: v.int64(), balance: v.int64() },
+  args: { protect: v.optional(protection), previous: v.int64(), balance: v.int64() },
   returns: v.null(),
-  handler: async (ctx, { previous, balance }) => {
-    const { account, household } = await accountFor(ctx);
+  handler: async (ctx, { protect, ...args }) => {
+    const { previous, balance } = args;
+    const { account, household, user } = await accountFor(ctx);
     if (!account) throw Error("Account not found");
-    const now = Date.now();
-    const today = localToday(household, now);
-    if (previous !== account.balance) throw Error("Balance changed");
-    await post(
-      ctx,
+    const write = await beginWrite(ctx, {
       household,
+      user,
       account,
-      {
-        name: "Balance correction",
-        date: today,
-        notes: "",
-        amount: balance - account.balance,
-      },
-      now,
+      operation: "correctBalance",
+      args: { ...args, protect },
+      protect,
+    });
+    if (!write) return null;
+    const today = localToday(household, write.now);
+    if (previous !== account.balance) throw Error("Balance changed");
+    const activityId = await post(
+      ctx,
+      write,
+      account,
+      { name: "Balance correction", date: today, notes: "", amount: balance - account.balance },
+      { actionType: "balance_correction" },
     );
+    if (write.active)
+      await ctx.db.insert("billCheckpoints", {
+        householdId: household._id,
+        activityId,
+        previous,
+        balance,
+        date: today,
+        accountVersion: write.version,
+        actorId: write.actorId,
+        recordedAt: write.now,
+      });
+    await finishWrite(ctx, write, account._id);
     return null;
   },
 });
 
+type ChangeAction =
+  | {
+      type: "save";
+      ref?: Infer<typeof reference>;
+      plan: BillPlan;
+      posted: boolean;
+      scope?: Infer<typeof editScope>;
+      slot?: number;
+    }
+  | { type: "confirm"; ref: Infer<typeof reference>; amount: bigint; date: string }
+  | { type: "skip" | "cancel"; ref: Infer<typeof reference> };
+
+/** The legacy writer: a series is its next occurrence, rewritten or deleted in place. */
+async function changeLegacy(
+  ctx: MutationCtx,
+  write: BillWrite,
+  account: Doc<"billAccounts">,
+  previous: Doc<"billPlans"> | null,
+  action: ChangeAction,
+) {
+  const { household, now } = write;
+  const today = localToday(household, now);
+  const householdId = household._id;
+  if (
+    action.type === "save" &&
+    (action.slot !== undefined || (action.scope ?? "following") !== "following")
+  )
+    throw Error("Edit scopes are not available yet");
+  let pending: Schedule | null = null;
+  if (action.type === "save") {
+    pending = schedule(action.plan, today, previous);
+    if (action.posted) {
+      if (previous) throw Error("Confirm separately");
+      const { name, notes, date, amount } = pending;
+      await post(ctx, write, account, { name, notes, date, amount }, {});
+      pending = nextBill(pending);
+    }
+  } else if (previous && action.type !== "cancel") {
+    if (action.type === "confirm") {
+      if (action.amount <= 0n) throw Error("Invalid amount");
+      await post(
+        ctx,
+        write,
+        account,
+        {
+          name: previous.name,
+          notes: previous.notes,
+          date: action.date,
+          amount: previous.amount < 0n ? -action.amount : action.amount,
+        },
+        {},
+      );
+    }
+    pending = nextBill(factsOf(previous));
+  }
+  if (previous) {
+    if (pending) {
+      await ctx.db.replace("billPlans", previous._id, {
+        ...pending,
+        householdId,
+        revision: previous.revision + 1,
+      });
+    } else await ctx.db.delete("billPlans", previous._id);
+  } else if (pending) {
+    if ((await plansFor(ctx, household)).length >= MAX_BILL_PLANS) throw Error("Too many plans");
+    await ctx.db.insert("billPlans", { ...pending, householdId, revision: 0 });
+  }
+}
+
+async function createSeries(
+  ctx: MutationCtx,
+  write: BillWrite,
+  account: Doc<"billAccounts">,
+  action: Extract<ChangeAction, { type: "save" }>,
+) {
+  const { household } = write;
+  const today = localToday(household, write.now);
+  const first = schedule(action.plan, today);
+  const pending = action.posted ? nextBill(first) : first;
+  let planId: Id<"billPlans"> | undefined;
+  if (pending) {
+    if ((await plansFor(ctx, household)).length >= MAX_BILL_PLANS) throw Error("Too many plans");
+    planId = await ctx.db.insert("billPlans", {
+      ...pending,
+      householdId: household._id,
+      revision: 0,
+      slot: action.posted ? 1 : 0,
+    });
+  }
+  const { name, notes, date, amount } = first;
+  const occurrence = { planId, slot: 0, originalDate: date, dueDate: date };
+  if (action.posted)
+    await post(
+      ctx,
+      write,
+      account,
+      { name, notes, date, amount },
+      { actionType: "payment", ...occurrence, faceAmount: amount },
+    );
+  else
+    await appendActivity(
+      ctx,
+      write,
+      { name, notes, date: today, amount: 0n, included: false, revision: 0 },
+      { actionType: "create", impact: 0n, faceAmount: amount, ...occurrence },
+    );
+}
+
+/** The series as it stands, for the history of the action about to change it. */
+function snapshotOf(plan: Doc<"billPlans">) {
+  const {
+    _id,
+    _creationTime,
+    householdId: _householdId,
+    closed: _closed,
+    seriesId: _seriesId,
+    ...fields
+  } = plan;
+  return { ...fields, slot: plan.slot ?? 0 };
+}
+
+async function editSeries(
+  ctx: MutationCtx,
+  write: BillWrite,
+  plan: Doc<"billPlans">,
+  action: Extract<ChangeAction, { type: "save" }>,
+) {
+  if (action.posted) throw Error("Confirm separately");
+  const today = localToday(write.household, write.now);
+  const cursor = plan.slot ?? 0;
+  const scope = action.scope ?? "following";
+  const slot = action.slot ?? cursor;
+  const exceptions = await exceptionsFor(ctx, plan);
+  const target = occurrenceAt(plan, exceptions, slot);
+  if (!target) throw Error("Occurrence not found");
+  const householdId = plan.householdId;
+  const oldest = occurrenceAt(plan, exceptions, cursor)!;
+  const cursorOriginal = oldest.originalDate;
+  const seriesId = plan.seriesId ?? plan._id;
+  // Checked before any insert: one row too many would make the series unreadable.
+  const assertRoom = (count: number) => {
+    if (count >= MAX_EXCEPTIONS) throw Error("Too many exceptions");
+  };
+  let saved: Schedule;
+  if (scope === "this") {
+    const next = action.plan;
+    const series = target.series;
+    if (
+      next.frequency !== series.frequency ||
+      next.secondDay !== series.secondDay ||
+      next.period !== series.period ||
+      next.payday !== series.payday ||
+      next.reimbursement !== series.reimbursement
+    )
+      throw Error("Change the schedule for this and future bills");
+    if (next.date) checkDate(next.date);
+    if (
+      !validBillText(next.name, next.notes) ||
+      !next.amount ||
+      next.amount < 0n !== series.amount < 0n ||
+      Boolean(next.date) !== Boolean(series.date)
+    )
+      throw Error("Invalid bill");
+    saved = {
+      ...series,
+      name: next.name.trim(),
+      notes: next.notes,
+      amount: next.amount,
+      date: next.date,
+    };
+    const row = {
+      householdId,
+      planId: plan._id,
+      slot,
+      kind: "this" as const,
+      originalDate: target.originalDate,
+      facts: saved,
+    };
+    if (target.override) await ctx.db.replace("billExceptions", target.override._id, row);
+    else {
+      assertRoom(exceptions.length);
+      await ctx.db.insert("billExceptions", row);
+    }
+    await ctx.db.patch("billPlans", plan._id, { revision: plan.revision + 1 });
+  } else {
+    // "All unresolved" starts at the oldest unresolved slot, whichever one was opened.
+    const from = scope === "all" ? cursor : slot;
+    const base = scope === "all" ? factsOf(plan) : target.series;
+    let next = action.plan;
+    let keepDate = false;
+    if (scope === "all") {
+      // The editor shows the opened occurrence, so its untouched date must not move the
+      // oldest one. A new date from a later occurrence could mean either.
+      if (next.date === target.series.date || next.date === target.effective.date) {
+        next = { ...next, date: base.date };
+        keepDate = true;
+      } else if (slot !== cursor) throw Error("Change the date from the oldest unpaid bill");
+    }
+    saved = schedule(next, today, base, keepDate);
+    // Overrides of unresolved slots are superseded. Resolved slots sit below the cursor.
+    for (const row of exceptions)
+      if (row.slot >= from) await ctx.db.delete("billExceptions", row._id);
+    if (from === cursor)
+      await ctx.db.replace("billPlans", plan._id, {
+        ...saved,
+        householdId,
+        revision: plan.revision + 1,
+        slot: cursor,
+        ...originFieldsFor(oldest.origin, saved),
+        ...(plan.seriesId && { seriesId: plan.seriesId }),
+      });
+    else {
+      assertRoom(exceptions.filter((row) => row.slot < from).length);
+      await ctx.db.insert("billExceptions", {
+        householdId,
+        planId: plan._id,
+        slot: from,
+        kind: "following",
+        originalDate: target.originalDate,
+        facts: saved,
+      });
+      await ctx.db.patch("billPlans", plan._id, { revision: plan.revision + 1 });
+    }
+  }
+  await appendActivity(
+    ctx,
+    write,
+    {
+      name: saved.name,
+      notes: saved.notes,
+      date: today,
+      amount: 0n,
+      included: false,
+      revision: 0,
+    },
+    {
+      actionType: "edit",
+      dueDate: saved.date,
+      impact: 0n,
+      faceAmount: saved.amount,
+      planId: seriesId,
+      slot: scope === "all" ? cursor : slot,
+      originalDate: scope === "all" ? cursorOriginal : target.originalDate,
+      scope,
+      snapshot: snapshotOf(plan),
+    },
+  );
+}
+
+/** Resolves or cancels the oldest unresolved occurrence of a series. */
+async function resolveSeries(
+  ctx: MutationCtx,
+  write: BillWrite,
+  account: Doc<"billAccounts">,
+  plan: Doc<"billPlans">,
+  action: Exclude<ChangeAction, { type: "save" }>,
+) {
+  const today = localToday(write.household, write.now);
+  const cursor = plan.slot ?? 0;
+  const exceptions = await exceptionsFor(ctx, plan);
+  const { effective, originalDate } = occurrenceAt(plan, exceptions, cursor)!;
+  const audit = {
+    planId: plan.seriesId ?? plan._id,
+    slot: cursor,
+    originalDate,
+    dueDate: effective.date,
+    snapshot: snapshotOf(plan),
+  };
+  if (action.type === "confirm") {
+    if (action.amount <= 0n) throw Error("Invalid amount");
+    const amount = effective.amount < 0n ? -action.amount : action.amount;
+    await post(
+      ctx,
+      write,
+      account,
+      { name: effective.name, notes: effective.notes, date: action.date, amount },
+      { actionType: "payment", faceAmount: effective.amount, ...audit },
+    );
+  } else {
+    await appendActivity(
+      ctx,
+      write,
+      {
+        name: effective.name,
+        notes: effective.notes,
+        date: today,
+        amount: 0n,
+        included: false,
+        revision: 0,
+      },
+      { actionType: action.type, impact: 0n, faceAmount: effective.amount, ...audit },
+    );
+  }
+  const next = action.type === "cancel" ? null : occurrenceAt(plan, exceptions, cursor + 1);
+  if (next) {
+    const following = exceptions.find((row) => row.kind === "following" && row.slot === cursor + 1);
+    if (following) await ctx.db.delete("billExceptions", following._id);
+    await ctx.db.replace("billPlans", plan._id, {
+      ...next.series,
+      householdId: plan.householdId,
+      revision: plan.revision + 1,
+      slot: cursor + 1,
+      ...originFieldsFor(next.origin, next.series),
+      ...(plan.seriesId && { seriesId: plan.seriesId }),
+    });
+  } else await ctx.db.patch("billPlans", plan._id, { closed: true, revision: plan.revision + 1 });
+}
+
+/**
+ * The first write on a reviewed series stores what the household has been
+ * seeing, in the same transaction as the change itself. Each occurrence a
+ * pending payment covered is recorded, so releasing that payment can restore it.
+ */
+async function adoptReviewed(
+  ctx: MutationCtx,
+  write: BillWrite,
+  { plan, covered }: NonNullable<Awaited<ReturnType<typeof effectivePlan>>>,
+) {
+  const { _id, _creationTime, ...fields } = plan;
+  await ctx.db.replace("billPlans", _id, fields);
+  for (const occurrence of covered)
+    await appendActivity(
+      ctx,
+      write,
+      {
+        name: occurrence.name,
+        notes: "",
+        date: localToday(write.household, write.now),
+        amount: 0n,
+        included: false,
+        revision: 0,
+      },
+      {
+        actionType: "payment",
+        impact: 0n,
+        faceAmount: occurrence.amount,
+        planId: _id,
+        slot: occurrence.slot,
+        originalDate: occurrence.originalDate,
+        dueDate: occurrence.dueDate,
+        pendingId: occurrence.pendingId,
+      },
+    );
+}
+
+/**
+ * Releasing one of several covering payments stores the reviewed series first, so
+ * every covered occurrence has its own record and the others stay accounted for.
+ * Must run while the released payment is still pending.
+ */
+async function adoptCovering(ctx: MutationCtx, write: BillWrite, item: Doc<"billPending">) {
+  const baseline = await baselineFor(ctx, write.household);
+  if (!baseline) return;
+  for (const [sourceId, matches] of baseline.covered) {
+    if (!matches.some((row) => row.item.sourceId === item._id)) continue;
+    const id = ctx.db.normalizeId("billPlans", sourceId);
+    const plan = id && (await ctx.db.get("billPlans", id));
+    if (!plan || plan.closed) continue;
+    const reviewed = await effectivePlan(ctx, baseline, plan);
+    // A lone covering payment needs no record: without it the series still owes that date.
+    const covered = reviewed?.covered ?? [];
+    if (covered.length > 1 && covered.some((row) => row.pendingId === item._id))
+      await adoptReviewed(ctx, write, reviewed!);
+  }
+}
+
+/** A released payment owes its occurrence again, after the series has already moved past it. */
+async function restoreCovered(ctx: MutationCtx, write: BillWrite, item: Doc<"billPending">) {
+  // Found by the payment, not date: the marker is dated when the series was adopted,
+  // which can be before the pending entry's own date.
+  const marker = await ctx.db
+    .query("billActivity")
+    .withIndex("by_householdId_and_pendingId_and_actionType", (q) =>
+      q.eq("householdId", item.householdId).eq("pendingId", item._id).eq("actionType", "payment"),
+    )
+    .first();
+  if (!marker) {
+    await assertNothingCovered(ctx, write, item);
+    return;
+  }
+  if (marker.faceAmount === undefined || marker.slot === undefined)
+    throw Error("Covered payment record not found");
+  const date = marker.dueDate ?? marker.originalDate ?? "";
+  await ctx.db.insert("billPlans", {
+    householdId: write.household._id,
+    name: marker.name,
+    notes: "",
+    amount: marker.faceAmount,
+    date,
+    frequency: "Never",
+    payday: false,
+    month: (date || marker.date).slice(0, 7),
+    anchor: Number(date.slice(-2)) || 1,
+    revision: 0,
+    // The same occurrence of the same series, owed again.
+    seriesId: marker.planId,
+    slot: marker.slot,
+    ...(marker.originalDate !== undefined &&
+      marker.originalDate !== date && { originalDate: marker.originalDate }),
+  });
+}
+
+/**
+ * Without a marker, releasing is safe only while the series has not moved past the
+ * occurrence the payment covered. Otherwise the debt would silently disappear.
+ */
+async function assertNothingCovered(ctx: QueryCtx, write: BillWrite, item: Doc<"billPending">) {
+  const baseline = await baselineFor(ctx, write.household);
+  for (const [sourceId, matches] of baseline?.covered ?? []) {
+    const match = matches.find((row) => row.item.sourceId === item._id);
+    if (!match) continue;
+    const id = ctx.db.normalizeId("billPlans", sourceId);
+    const plan = id && (await ctx.db.get("billPlans", id));
+    if (!plan || (plan.slot ?? 0) > match.slot) throw Error("Covered payment record not found");
+  }
+}
+
 export const change = mutation({
   args: {
+    protect: v.optional(protection),
     action: v.union(
       v.object({
         type: v.literal("save"),
         ref: v.optional(reference),
         plan: v.object(planFields),
         posted: v.boolean(),
+        /** Defaults to "following". */
+        scope: v.optional(editScope),
+        /** The occurrence opened. Defaults to the oldest unresolved one. */
+        slot: v.optional(v.number()),
       }),
       v.object({ type: v.literal("confirm"), ref: reference, amount: v.int64(), date: v.string() }),
       v.object({ type: v.union(v.literal("skip"), v.literal("cancel")), ref: reference }),
     ),
   },
   returns: v.null(),
-  handler: async (ctx, { action }) => {
-    const { account, household } = await accountFor(ctx);
+  handler: async (ctx, { protect, action }) => {
+    const { account, household, user } = await accountFor(ctx);
     if (!account) throw Error("Account not found");
-    const now = Date.now();
-    const today = localToday(household, now);
-    const householdId = household._id;
-    const previous = action.ref
-      ? await requireHouseholdDoc(ctx, "billPlans", action.ref.id, householdId, "Bill not found")
+    const write = await beginWrite(ctx, {
+      household,
+      user,
+      account,
+      operation: "change",
+      args: { action, protect },
+      protect,
+    });
+    if (!write) return null;
+    const stored = action.ref
+      ? await requireHouseholdDoc(ctx, "billPlans", action.ref.id, household._id, "Bill not found")
       : null;
-    if (previous && previous.revision !== action.ref?.revision) throw Error("Bill changed");
-    let pending: Schedule | null = null;
-    if (action.type === "save") {
-      pending = schedule(action.plan, today, previous);
-      if (action.posted) {
-        if (previous) throw Error("Confirm separately");
-        const { name, notes, date, amount } = pending;
-        await post(ctx, household, account, { name, notes, date, amount }, now);
-        pending = nextBill(pending);
-      }
-    } else if (previous && action.type !== "cancel") {
-      if (action.type === "confirm") {
-        if (action.amount <= 0n) throw Error("Invalid amount");
-        await post(
-          ctx,
-          household,
-          account,
-          {
-            name: previous.name,
-            notes: previous.notes,
-            date: action.date,
-            amount: previous.amount < 0n ? -action.amount : action.amount,
-          },
-          now,
-        );
-      }
-      // nextBill copies every input field, so drop system and ownership fields first.
-      const {
-        _id,
-        _creationTime,
-        householdId: _householdId,
-        revision: _revision,
-        ...scheduled
-      } = previous;
-      pending = nextBill(scheduled);
-    }
-    if (previous) {
-      if (pending) {
-        await ctx.db.replace("billPlans", previous._id, {
-          ...pending,
-          householdId,
-          revision: previous.revision + 1,
-        });
-      } else await ctx.db.delete("billPlans", previous._id);
-    } else if (pending) {
-      if ((await plansFor(ctx, household)).length >= MAX_BILL_PLANS) throw Error("Too many plans");
-      await ctx.db.insert("billPlans", { ...pending, householdId, revision: 0 });
-    }
+    const baseline = stored && write.active ? await baselineFor(ctx, household) : null;
+    const reviewed =
+      stored && !stored.closed && baseline ? await effectivePlan(ctx, baseline, stored) : null;
+    if (baseline && stored && !stored.closed && !reviewed) throw Error("Bill not found");
+    const previous = reviewed?.plan ?? stored;
+    if (
+      previous &&
+      (previous.closed ||
+        previous.revision !== action.ref?.revision ||
+        (action.ref.slot !== undefined && action.ref.slot !== (previous.slot ?? 0)))
+    )
+      throw Error("Bill changed");
+    if (reviewed?.changed) await adoptReviewed(ctx, write, reviewed);
+    if (!write.active) await changeLegacy(ctx, write, account, previous, action);
+    else if (action.type !== "save") await resolveSeries(ctx, write, account, previous!, action);
+    else if (previous) await editSeries(ctx, write, previous, action);
+    else await createSeries(ctx, write, account, action);
+    await finishWrite(ctx, write, account._id);
     return null;
   },
 });
 
 export const settlePending = mutation({
-  args: { id: v.id("billPending"), postedOn: v.union(v.string(), v.null()) },
+  args: {
+    protect: v.optional(protection),
+    id: v.id("billPending"),
+    postedOn: v.union(v.string(), v.null()),
+  },
   returns: v.null(),
-  handler: async (ctx, { id, postedOn }) => {
-    const { account, household } = await accountFor(ctx);
+  handler: async (ctx, { protect, ...args }) => {
+    const { id, postedOn } = args;
+    const { account, household, user } = await accountFor(ctx);
     if (!account) throw Error("Account not found");
+    const write = await beginWrite(ctx, {
+      household,
+      user,
+      account,
+      operation: "settlePending",
+      args: { ...args, protect },
+      protect,
+    });
+    if (!write) return null;
     const item = await requireHouseholdDoc(
       ctx,
       "billPending",
@@ -343,30 +1083,54 @@ export const settlePending = mutation({
       household._id,
       "Pending entry not found",
     );
+    const entry = { name: item.name, notes: "", revision: 0, included: false };
     if (postedOn === null) {
-      await ctx.db.patch("billAccounts", account._id, { balance: account.balance - item.amount });
+      const balance = account.balance - item.amount;
+      if (BigInt.asIntN(64, balance) !== balance) throw Error("Balance out of range");
+      await ctx.db.patch("billAccounts", account._id, { balance });
+      // A release never reached the posted ledger, so only the protected writer records it.
+      if (write.active) {
+        await adoptCovering(ctx, write, item);
+        await restoreCovered(ctx, write, item);
+        await appendActivity(
+          ctx,
+          write,
+          { ...entry, date: localToday(household, write.now), amount: 0n },
+          {
+            actionType: "pending_release",
+            impact: -item.amount,
+            faceAmount: item.amount,
+            pendingId: item._id,
+            originalDate: item.date,
+          },
+        );
+      }
     } else {
-      checkPostingDate(household, postedOn, Date.now(), "Posting date is in the future");
-      await ctx.db.insert("billActivity", {
-        householdId: household._id,
-        name: item.name,
-        date: postedOn,
-        amount: item.amount,
-        revision: 0,
-        included: false,
-        notes: "",
-      });
+      checkPostingDate(household, postedOn, write.now, "Posting date is in the future");
+      await appendActivity(
+        ctx,
+        write,
+        { ...entry, date: postedOn, amount: item.amount },
+        {
+          actionType: "pending_post",
+          impact: 0n,
+          faceAmount: item.amount,
+          pendingId: item._id,
+          originalDate: item.date,
+        },
+      );
     }
     await ctx.db.delete("billPending", item._id);
+    await finishWrite(ctx, write, account._id);
     return null;
   },
 });
 
 export const preferences = mutation({
-  args: { settings: paydaySettings },
+  args: { protect: v.optional(protection), settings: paydaySettings },
   returns: v.null(),
-  handler: async (ctx, { settings }) => {
-    const { account } = await accountFor(ctx);
+  handler: async (ctx, { protect, settings }) => {
+    const { account, household, user } = await accountFor(ctx);
     const { first, second, cushion, deposit } = settings;
     if (
       !account ||
@@ -380,59 +1144,139 @@ export const preferences = mutation({
       deposit <= 0n
     )
       throw Error("Invalid payday settings");
+    const write = await beginWrite(ctx, {
+      household,
+      user,
+      account,
+      operation: "preferences",
+      args: { settings, protect },
+      protect,
+    });
+    if (!write) return null;
     await ctx.db.patch("billAccounts", account._id, { preferences: settings });
+    if (write.active)
+      await appendActivity(
+        ctx,
+        write,
+        {
+          name: "Payday settings",
+          notes: "",
+          date: localToday(household, write.now),
+          amount: 0n,
+          included: false,
+          revision: 0,
+        },
+        { actionType: "preferences", impact: 0n, faceAmount: settings.deposit },
+      );
+    await finishWrite(ctx, write, account._id);
     return null;
   },
 });
 
 export const updatePayday = mutation({
-  args: { key: v.string(), expected: v.string(), date: v.string(), amount: v.optional(v.int64()) },
+  args: {
+    protect: v.optional(protection),
+    key: v.string(),
+    expected: v.string(),
+    date: v.string(),
+    amount: v.optional(v.int64()),
+  },
   returns: v.null(),
-  handler: async (ctx, { key, expected, date, amount }) => {
-    const { account, household } = await accountFor(ctx);
+  handler: async (ctx, { protect, ...args }) => {
+    const { key, expected, date, amount } = args;
+    const { account, household, user } = await accountFor(ctx);
     if (!account || !/^20[0-9]{2}-(0[1-9]|1[012])-[12]$/.test(key)) throw Error("Invalid payday");
+    const write = await beginWrite(ctx, {
+      household,
+      user,
+      account,
+      operation: "updatePayday",
+      args: { ...args, protect },
+      protect,
+    });
+    if (!write) return null;
     checkDate(date);
     const householdId = household._id;
     const record = await ctx.db
       .query("billPaydays")
       .withIndex("by_household_and_key", (q) => q.eq("householdId", householdId).eq("key", key))
       .unique();
-    const scheduled = record?.date ?? paydayDate(key, preferencesFor(account));
-    if (record?.amount !== undefined || expected !== scheduled) throw Error("Payday changed");
+    const baseline = write.active ? await baselineFor(ctx, household) : null;
+    const reviewed = record ? await reviewedPayday(ctx, baseline, record) : null;
+    const scheduled = reviewed?.date ?? record?.date ?? paydayDate(key, preferencesFor(account));
+    if (
+      record?.amount !== undefined ||
+      expected !== scheduled ||
+      (await linkedDeposits(ctx, baseline)).has(key)
+    )
+      throw Error("Payday changed");
+    const entry = {
+      name: "Payday deposit",
+      paydayKey: key,
+      date,
+      notes: "Payday · " + scheduled,
+    };
+    const audit = { originalDate: scheduled };
+    const today = localToday(household, write.now);
     if (amount !== undefined) {
-      const now = Date.now();
       if (amount < 0n) throw Error("Invalid deposit");
-      checkPostingDate(household, date, now, "Invalid deposit");
+      checkPostingDate(household, date, write.now, "Invalid deposit");
       if (amount > 0n)
         await post(
           ctx,
-          household,
+          write,
           account,
-          { name: "Payday deposit", paydayKey: key, amount, date, notes: "Payday · " + scheduled },
-          now,
+          { ...entry, amount },
+          { actionType: "payday_confirm", ...audit },
+        );
+      else if (write.active)
+        await appendActivity(
+          ctx,
+          write,
+          { ...entry, amount, included: false, revision: 0 },
+          { actionType: "payday_confirm", impact: 0n, faceAmount: 0n, ...audit },
         );
     } else {
       const day = Number(date.slice(-2));
       if (date.slice(0, 7) !== key.slice(0, 7) || (key.endsWith("-1") ? day > 20 : day < 21))
         throw Error("Choose a date in the same pay period");
+      if (write.active)
+        await appendActivity(
+          ctx,
+          write,
+          { ...entry, date: today, amount: 0n, included: false, revision: 0 },
+          { actionType: "payday_move", impact: 0n, dueDate: date, ...audit },
+        );
     }
     const fields = { key, date: amount === undefined ? date : scheduled, amount, householdId };
     if (record) await ctx.db.replace("billPaydays", record._id, fields);
     else await ctx.db.insert("billPaydays", fields);
+    await finishWrite(ctx, write, account._id);
     return null;
   },
 });
 
 export const revisePosted = mutation({
   args: {
+    protect: v.optional(protection),
     id: v.id("billActivity"),
     revision: v.number(),
     changes: v.union(v.null(), v.object(transactionFields)),
   },
   returns: v.null(),
-  handler: async (ctx, { id, revision, changes }) => {
-    const { account, household } = await accountFor(ctx);
+  handler: async (ctx, { protect, ...args }) => {
+    const { id, revision, changes } = args;
+    const { account, household, user } = await accountFor(ctx);
     if (!account) throw Error("Account not found");
+    const write = await beginWrite(ctx, {
+      household,
+      user,
+      account,
+      operation: "revisePosted",
+      args: { ...args, protect },
+      protect,
+    });
+    if (!write) return null;
     const item = await requireHouseholdDoc(
       ctx,
       "billActivity",
@@ -440,9 +1284,17 @@ export const revisePosted = mutation({
       household._id,
       "Transaction not found",
     );
-    if ((item.revision ?? 0) !== revision) throw Error("Transaction changed");
+    const state = await entryState(ctx, id);
+    // Only the protected writer may touch rows that already carry history.
+    if (!write.active && (state || item.originalId)) throw Error("Transaction has history");
+    if (item.originalId) throw Error("Correct the original transaction");
+    const current = state ?? item;
+    if ((current.revision ?? 0) !== revision || state?.removed) throw Error("Transaction changed");
+    // Schedule edits, skips and the like never moved money.
+    if (!current.amount && item.actionType && item.actionType !== "opening")
+      throw Error("Nothing to correct");
     if (changes) {
-      checkPostingDate(household, changes.date, Date.now(), "Invalid transaction");
+      checkPostingDate(household, changes.date, write.now, "Invalid transaction");
       if (
         !validBillText(changes.name, changes.notes) ||
         !changes.amount ||
@@ -451,8 +1303,10 @@ export const revisePosted = mutation({
         throw Error("Invalid transaction");
     }
 
-    let paydayKey = item.paydayKey;
-    const legacyDate = legacyPaydayDate(item);
+    // A reviewed link, or a reviewed "standalone", replaces whatever the notes suggest.
+    const link = write.active ? (await baselineFor(ctx, household))?.links.get(id) : undefined;
+    let paydayKey = link ? link.matchedPaydayKey : item.paydayKey;
+    const legacyDate = link ? undefined : legacyPaydayDate(item);
     if (paydayKey || legacyDate) {
       const key =
         paydayKey ?? legacyDate!.slice(0, 7) + (Number(legacyDate!.slice(-2)) <= 20 ? "-1" : "-2");
@@ -460,28 +1314,59 @@ export const revisePosted = mutation({
         .query("billPaydays")
         .withIndex("by_household_and_key", (q) => q.eq("householdId", household._id).eq("key", key))
         .unique();
-      if (day && day.amount === item.amount && (paydayKey || day.date === legacyDate)) {
+      if (day && day.amount === current.amount && (paydayKey || day.date === legacyDate)) {
         if (changes && changes.amount < 0n) throw Error("Expected a deposit");
         // Removing a confirmation reopens the original payday, including any date override.
-        await ctx.db.patch(day._id, { amount: changes?.amount });
+        await ctx.db.patch("billPaydays", day._id, { amount: changes?.amount });
         paydayKey = key;
+      } else if (link && day?.amount === undefined) {
+        // The link alone confirms this payday, so it follows the transaction.
+        if (changes && changes.amount < 0n) throw Error("Expected a deposit");
       } else if (paydayKey) throw Error("Payday changed");
     }
 
+    const delta = (changes?.amount ?? 0n) - current.amount;
     // Imported payments already counted in the opening balance are informational.
-    if (!item.included) {
-      const balance = account.balance - item.amount + (changes?.amount ?? 0n);
-      if (BigInt.asIntN(64, balance) !== balance) throw Error("Balance out of range");
-      await ctx.db.patch(account._id, { balance });
-    }
-    if (changes) {
-      await ctx.db.patch(id, {
-        ...changes,
-        name: changes.name.trim(),
+    const impact = item.included ? 0n : delta;
+    const balance = account.balance + impact;
+    if (BigInt.asIntN(64, balance) !== balance) throw Error("Balance out of range");
+    if (impact) await ctx.db.patch("billAccounts", account._id, { balance });
+
+    const next = changes && { ...changes, name: changes.name.trim() };
+    if (!write.active) {
+      if (next)
+        await ctx.db.patch("billActivity", id, { ...next, revision: revision + 1, paydayKey });
+      else await ctx.db.delete("billActivity", id);
+    } else {
+      const { name, notes, date, amount } = next ?? current;
+      const fields = {
+        householdId: household._id,
+        activityId: id,
+        name,
+        notes,
+        date,
+        amount,
         revision: revision + 1,
-        paydayKey,
-      });
-    } else await ctx.db.delete(id);
+        removed: !next,
+      };
+      if (state) await ctx.db.replace("billEntryState", state._id, fields);
+      else await ctx.db.insert("billEntryState", fields);
+      await appendActivity(
+        ctx,
+        write,
+        { name, notes, date, amount: delta, included: item.included, revision: 0, paydayKey },
+        {
+          actionType: next ? "correction" : "reversal",
+          impact,
+          faceAmount: next ? amount : 0n,
+          originalId: id,
+          planId: item.planId,
+          slot: item.slot,
+          originalDate: item.originalDate,
+        },
+      );
+    }
+    await finishWrite(ctx, write, account._id);
     return null;
   },
 });

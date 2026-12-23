@@ -1,8 +1,10 @@
 /// <reference types="vite-plus/client" />
 import { convexTest } from "convex-test";
+import type { FunctionArgs } from "convex/server";
 import { afterEach, expect, test, vi } from "vitest";
-import { api } from "./_generated/api";
+import { api, internal } from "./_generated/api";
 import schema from "./schema";
+import { defaultPaydays, paydayDate } from "../shared/utils/paydays";
 import { insertHousehold, testIdentity } from "./test_utils/seed";
 const modules = import.meta.glob("./**/*.ts");
 
@@ -840,4 +842,1158 @@ test("funding since uses the time zone in effect when the account was created", 
 
   const view = await owner.query(api.bills.view, { limit: 20 });
   expect(view?.funding.since).toBe("2026-03-11");
+});
+
+// ---------------------------------------------------------------------------
+// Phase 2: financial integrity on the protected writer
+// ---------------------------------------------------------------------------
+
+const monthly = {
+  name: "Rent",
+  notes: "",
+  amount: -1_000n,
+  date: "2026-01-31",
+  frequency: "Monthly" as const,
+  payday: false,
+};
+
+/** An "active" household with a 10_000 balance, two members and one outsider. */
+async function protectedHousehold() {
+  vi.useFakeTimers();
+  vi.setSystemTime(Date.UTC(2026, 2, 10, 16));
+  const t = convexTest(schema, modules);
+  const householdId = await t.run(async (ctx) => {
+    await insertHousehold(ctx, { owner: "other", inviteCode: "OTHER" });
+    const { householdId } = await insertHousehold(ctx, { owner: "owner", members: ["partner"] });
+    return householdId;
+  });
+  const owner = t.withIdentity(testIdentity("owner"));
+  const partner = t.withIdentity(testIdentity("partner"));
+  const other = t.withIdentity(testIdentity("other"));
+  await owner.mutation(api.bills.openAccount, { balance: 10_000n, bills: [] });
+  await other.mutation(api.bills.openAccount, { balance: 500n, bills: [] });
+  const rolloutId = await t.run((ctx) =>
+    ctx.db.insert("billRollouts", { householdId, status: "active" }),
+  );
+  const read = async () => (await owner.query(api.bills.view, { limit: 100 }))!;
+  let requests = 0;
+  const protect = async () => ({
+    requestId: `request-${++requests}`,
+    accountVersion: (await read()).accountVersion!,
+  });
+  const create = async (plan: Partial<typeof monthly> = {}) => {
+    await owner.mutation(api.bills.change, {
+      protect: await protect(),
+      action: { type: "save", posted: false, plan: { ...monthly, ...plan } },
+    });
+    return (await read()).plans.at(-1)!;
+  };
+  const ref = async (at = 0) => {
+    const plan = (await read()).plans[at]!;
+    return { id: plan._id, revision: plan.revision };
+  };
+  /** Everything a financial write can touch, to prove a failure changed nothing. */
+  const dump = () =>
+    t.run(async (ctx) => ({
+      accounts: await ctx.db.query("billAccounts").collect(),
+      plans: await ctx.db.query("billPlans").collect(),
+      pending: await ctx.db.query("billPending").collect(),
+      paydays: await ctx.db.query("billPaydays").collect(),
+      activity: await ctx.db.query("billActivity").collect(),
+      exceptions: await ctx.db.query("billExceptions").collect(),
+      states: await ctx.db.query("billEntryState").collect(),
+      checkpoints: await ctx.db.query("billCheckpoints").collect(),
+      requests: await ctx.db.query("billRequests").collect(),
+    }));
+  const hold = (amount = -500n) =>
+    t.run((ctx) =>
+      ctx.db.insert("billPending", { householdId, name: "Hold", date: "2026-03-01", amount }),
+    );
+  return {
+    t,
+    householdId,
+    rolloutId,
+    owner,
+    partner,
+    other,
+    read,
+    protect,
+    create,
+    ref,
+    dump,
+    hold,
+  };
+}
+
+test("each occurrence scope keeps the slot, original date and resolved history", async () => {
+  const h = await protectedHousehold();
+  const created = await h.create();
+  const save = async (scope: "this" | "following" | "all" | undefined, slot: number, plan = {}) =>
+    h.owner.mutation(api.bills.change, {
+      protect: await h.protect(),
+      action: {
+        type: "save",
+        posted: false,
+        ref: await h.ref(),
+        scope,
+        slot,
+        plan: { ...monthly, ...plan },
+      },
+    });
+  const confirm = async (amount: bigint) =>
+    h.owner.mutation(api.bills.change, {
+      protect: await h.protect(),
+      action: { type: "confirm", ref: await h.ref(), amount, date: "2026-03-10" },
+    });
+
+  // This only: a moved date and new amount for one slot leave the series alone.
+  await save("this", 0, { date: "2026-02-03", amount: -1_100n });
+  let view = await h.read();
+  expect(view.plans[0]).toMatchObject({ date: "2026-01-31", amount: -1_000n, revision: 1 });
+  expect(view.exceptions).toMatchObject([
+    {
+      slot: 0,
+      kind: "this",
+      originalDate: "2026-01-31",
+      facts: { date: "2026-02-03", amount: -1_100n },
+    },
+  ]);
+  await confirm(1_100n);
+  view = await h.read();
+  expect(view.plans[0]).toMatchObject({ _id: created._id, slot: 1, date: "2026-02-28" });
+  const paid = view.activity.find((row) => row.actionType === "payment")!;
+  expect(paid).toMatchObject({
+    planId: created._id,
+    slot: 0,
+    originalDate: "2026-01-31",
+    date: "2026-03-10",
+    amount: -1_100n,
+    impact: -1_100n,
+  });
+
+  // This and future (the default) from a later slot keeps the earlier unresolved slot as it was.
+  await save(undefined, 3, { date: "2026-04-30", amount: -2_000n });
+  view = await h.read();
+  expect(view.plans[0]).toMatchObject({ slot: 1, amount: -1_000n });
+  expect(view.exceptions).toMatchObject([{ slot: 3, kind: "following" }]);
+  await confirm(1_000n);
+  expect((await h.read()).plans[0]).toMatchObject({ slot: 2, amount: -1_000n, date: "2026-03-31" });
+  await confirm(1_000n);
+  view = await h.read();
+  expect(view.plans[0]).toMatchObject({ slot: 3, amount: -2_000n, date: "2026-04-30" });
+  expect(view.exceptions).toEqual([]);
+
+  // All unresolved: opening a later slot still rewrites from the oldest and drops overrides.
+  await save("this", 4, { date: "2026-05-02", amount: -2_500n });
+  await save("all", 4, { name: "Lease", date: "2026-05-02", amount: -3_000n });
+  view = await h.read();
+  expect(view.plans[0]).toMatchObject({
+    slot: 3,
+    name: "Lease",
+    date: "2026-04-30",
+    amount: -3_000n,
+  });
+  expect(view.exceptions).toEqual([]);
+  // Resolved history is untouched by every later edit.
+  expect((await h.read()).activity.find((row) => row._id === paid._id)).toEqual(paid);
+  expect(view.balance).toBe(6_900n);
+
+  await expect(save("this", 2)).rejects.toThrow("Occurrence not found");
+  await expect(save("this", 3, { frequency: "Weekly" as never })).rejects.toThrow(
+    "Change the schedule",
+  );
+  await expect(save("this", 3, { amount: 5n })).rejects.toThrow("Invalid bill");
+});
+
+test("finished and cancelled series keep their ID, history and no forecast row", async () => {
+  const h = await protectedHousehold();
+  const once = await h.create({ frequency: "Never" as never });
+  await h.owner.mutation(api.bills.change, {
+    protect: await h.protect(),
+    action: { type: "skip", ref: { id: once._id, revision: 0 } },
+  });
+  const repeating = await h.create();
+  await h.owner.mutation(api.bills.change, {
+    protect: await h.protect(),
+    action: { type: "cancel", ref: await h.ref() },
+  });
+  const view = await h.read();
+  expect(view.plans).toEqual([]);
+  expect(view.balance).toBe(10_000n);
+  expect((await h.dump()).plans.map((plan) => [plan._id, plan.closed])).toEqual([
+    [once._id, true],
+    [repeating._id, true],
+  ]);
+  const skip = view.activity.find((row) => row.actionType === "skip")!;
+  expect(skip).toMatchObject({ amount: 0n, impact: 0n, faceAmount: -1_000n, slot: 0 });
+  expect(skip.snapshot).toMatchObject({ date: "2026-01-31", revision: 0, slot: 0 });
+  expect(view.activity.find((row) => row.actionType === "cancel")).toMatchObject({
+    planId: repeating._id,
+    amount: 0n,
+  });
+  await expect(
+    h.owner.mutation(api.bills.change, {
+      protect: await h.protect(),
+      action: { type: "skip", ref: { id: once._id, revision: 1 } },
+    }),
+  ).rejects.toThrow("Bill changed");
+});
+
+type Protected = Awaited<ReturnType<typeof protectedHousehold>>;
+
+async function saveSlot(
+  h: Protected,
+  scope: "this" | "following" | "all",
+  slot: number,
+  plan: Partial<typeof monthly> = {},
+) {
+  await h.owner.mutation(api.bills.change, {
+    protect: await h.protect(),
+    action: {
+      type: "save",
+      posted: false,
+      ref: await h.ref(),
+      scope,
+      slot,
+      plan: { ...monthly, ...plan },
+    },
+  });
+}
+
+async function confirmOldest(h: Protected) {
+  await h.owner.mutation(api.bills.change, {
+    protect: await h.protect(),
+    action: { type: "confirm", ref: await h.ref(), amount: 1_000n, date: "2026-03-10" },
+  });
+}
+
+async function correct(h: Protected, previous: bigint, balance: bigint) {
+  await h.owner.mutation(api.bills.correctBalance, {
+    protect: await h.protect(),
+    previous,
+    balance,
+  });
+}
+
+const reviewOf = (h: Protected) => h.owner.query(api.bills.checkpointReview, {});
+
+test("editing all unresolved from a later slot keeps the oldest date and anchor", async () => {
+  const h = await protectedHousehold();
+  await h.create();
+  await saveSlot(h, "all", 2, { date: "2026-03-31", amount: -1_100n });
+  expect((await h.read()).plans[0]).toMatchObject({
+    slot: 0,
+    date: "2026-01-31",
+    month: "2026-01",
+    anchor: 31,
+    amount: -1_100n,
+  });
+  const before = await h.dump();
+  await expect(saveSlot(h, "all", 2, { date: "2026-03-15" })).rejects.toThrow("oldest unpaid bill");
+  expect(await h.dump()).toEqual(before);
+});
+
+test("checkpoint review finds due slots behind a postponed one and slots moved earlier", async () => {
+  const h = await protectedHousehold();
+  const plan = await h.create();
+  await saveSlot(h, "this", 0, { date: "2026-04-15" });
+  await saveSlot(h, "this", 3, { date: "2026-03-05" });
+  await correct(h, 10_000n, 9_000n);
+  const review = (await reviewOf(h))!;
+  expect(review.incomplete).toBe(false);
+  expect(review.unresolved).toMatchObject([
+    { planId: plan._id, slot: 1, date: "2026-02-28", originalDate: "2026-02-28" },
+    { planId: plan._id, slot: 3, date: "2026-03-05", originalDate: "2026-04-30" },
+  ]);
+});
+
+test("checkpoint review says when a long backlog is cut off", async () => {
+  const h = await protectedHousehold();
+  await h.create({ date: "2000-01-31" });
+  await correct(h, 10_000n, 9_000n);
+  const review = (await reviewOf(h))!;
+  expect(review.incomplete).toBe(true);
+  expect(review.unresolved).toHaveLength(120);
+  expect(review.unresolved.at(-1)).toMatchObject({ slot: 119, more: true });
+});
+
+test("the oldest slot keeps its original date through an edit and its resolution", async () => {
+  const h = await protectedHousehold();
+  await h.create();
+  await saveSlot(h, "following", 0, { date: "2026-03-20" });
+  expect((await h.read()).plans[0]).toMatchObject({
+    date: "2026-03-20",
+    originalDate: "2026-01-31",
+  });
+  await confirmOldest(h);
+  const view = await h.read();
+  expect(view.activity.find((row) => row.actionType === "payment")).toMatchObject({
+    originalDate: "2026-01-31",
+    dueDate: "2026-03-20",
+  });
+  // The next slot follows the new day, but keeps the date it was first scheduled on.
+  expect(view.plans[0]).toMatchObject({
+    slot: 1,
+    date: "2026-04-20",
+    originalDate: "2026-02-28",
+  });
+});
+
+test("a moved later slot keeps its original date when promoted and edited again", async () => {
+  const h = await protectedHousehold();
+  await h.create();
+  await saveSlot(h, "following", 1, { date: "2026-03-05" });
+  await confirmOldest(h);
+  expect((await h.read()).plans[0]).toMatchObject({
+    slot: 1,
+    date: "2026-03-05",
+    originalDate: "2026-02-28",
+  });
+  await saveSlot(h, "all", 1, { date: "2026-03-05", amount: -1_000n, name: "Lease" });
+  await confirmOldest(h);
+  const paid = (await h.read()).activity.filter((row) => row.actionType === "payment");
+  expect(paid.find((row) => row.slot === 1)).toMatchObject({ originalDate: "2026-02-28" });
+});
+
+test("future due dates do not bury later corrections in activity", async () => {
+  const h = await protectedHousehold();
+  await h.create({ date: "2026-06-30" });
+  await saveSlot(h, "following", 0, { date: "2026-07-31" });
+  await correct(h, 10_000n, 9_000n);
+  const view = (await h.owner.query(api.bills.view, { limit: 2 }))!;
+  expect(view.activity.map((row) => [row.actionType, row.date, row.dueDate])).toEqual([
+    ["balance_correction", "2026-03-10", undefined],
+    ["edit", "2026-03-10", "2026-07-31"],
+  ]);
+  expect((await h.read()).activity.find((row) => row.actionType === "create")).toMatchObject({
+    date: "2026-03-10",
+    dueDate: "2026-06-30",
+    originalDate: "2026-06-30",
+  });
+});
+
+test("the exception cap is enforced before a series becomes unreadable", async () => {
+  const h = await protectedHousehold();
+  const plan = await h.create();
+  await h.t.run(async (ctx) => {
+    for (let slot = 1; slot <= 200; slot++)
+      await ctx.db.insert("billExceptions", {
+        householdId: h.householdId,
+        planId: plan._id,
+        slot,
+        kind: "this",
+        originalDate: "2026-02-28",
+        facts: { ...monthly, month: "2026-01", anchor: 31 },
+      });
+  });
+  await expect(saveSlot(h, "this", 201)).rejects.toThrow("Too many exceptions");
+  await expect(saveSlot(h, "following", 201)).rejects.toThrow("Too many exceptions");
+  await saveSlot(h, "this", 200, { amount: -1_200n });
+  expect((await h.read()).exceptions).toHaveLength(200);
+});
+
+test("clearing a later slot's date keeps its month", async () => {
+  const h = await protectedHousehold();
+  await h.create({ date: "2026-03-31" });
+  await saveSlot(h, "following", 3, { date: "" });
+  expect((await h.read()).exceptions).toMatchObject([
+    { slot: 3, facts: { date: "", month: "2026-06", anchor: 31 } },
+  ]);
+});
+
+test("checkpoint review follows revised and reversed balance corrections", async () => {
+  const h = await protectedHousehold();
+  await correct(h, 10_000n, 8_000n);
+  await correct(h, 8_000n, 9_000n);
+  const latest = (await reviewOf(h))!.checkpoint;
+  const revise = async (id: typeof latest.activityId, revision: number, amount: bigint | null) =>
+    h.owner.mutation(api.bills.revisePosted, {
+      protect: await h.protect(),
+      id,
+      revision,
+      changes:
+        amount === null
+          ? null
+          : { name: "Balance correction", notes: "", amount, date: "2026-03-10" },
+    });
+
+  await revise(latest.activityId, 0, 500n);
+  expect((await reviewOf(h))!.checkpoint).toMatchObject({
+    activityId: latest.activityId,
+    previous: 8_000n,
+    balance: 8_500n,
+  });
+  await revise(latest.activityId, 1, null);
+  const earlier = (await reviewOf(h))!.checkpoint;
+  expect(earlier).toMatchObject({ previous: 10_000n, balance: 8_000n });
+  await revise(earlier.activityId, 0, null);
+  expect(await reviewOf(h)).toBeNull();
+  // The recorded checkpoints and their links are left as they were.
+  expect((await h.dump()).checkpoints.map((row) => row.balance)).toEqual([8_000n, 9_000n]);
+});
+
+/** Every public financial mutation, with arguments that are valid right now. */
+async function financialWrites(h: Awaited<ReturnType<typeof protectedHousehold>>) {
+  await h.create();
+  const pendingId = await h.hold();
+  const activityId = (await h.read()).activity.find((row) => row.actionType === undefined)!._id;
+  const accountVersion = (await h.read()).accountVersion!;
+  const ref = await h.ref();
+  const settings = { first: 15, second: 31, adjust: false, cushion: 0n, deposit: 100n };
+  type User = typeof h.owner;
+  const protect = (requestId: string) => ({ requestId, accountVersion });
+  return {
+    accountVersion,
+    writes: {
+      correctBalance: (user: User, requestId?: string) =>
+        user.mutation(api.bills.correctBalance, {
+          protect: requestId ? protect(requestId) : undefined,
+          previous: 10_000n,
+          balance: 9_000n,
+        }),
+      change: (user: User, requestId?: string) =>
+        user.mutation(api.bills.change, {
+          protect: requestId ? protect(requestId) : undefined,
+          action: { type: "confirm", ref, amount: 1_000n, date: "2026-03-10" },
+        }),
+      settlePending: (user: User, requestId?: string) =>
+        user.mutation(api.bills.settlePending, {
+          protect: requestId ? protect(requestId) : undefined,
+          id: pendingId,
+          postedOn: null,
+        }),
+      preferences: (user: User, requestId?: string) =>
+        user.mutation(api.bills.preferences, {
+          protect: requestId ? protect(requestId) : undefined,
+          settings,
+        }),
+      updatePayday: (user: User, requestId?: string) =>
+        user.mutation(api.bills.updatePayday, {
+          protect: requestId ? protect(requestId) : undefined,
+          key: "2026-03-1",
+          expected: "2026-03-13",
+          date: "2026-03-10",
+          amount: 5_000n,
+        }),
+      revisePosted: (user: User, requestId?: string) =>
+        user.mutation(api.bills.revisePosted, {
+          protect: requestId ? protect(requestId) : undefined,
+          id: activityId,
+          revision: 0,
+          changes: { name: "Opening", notes: "", amount: 10_100n, date: "2026-03-10" },
+        }),
+    },
+  };
+}
+
+const writeNames = [
+  "correctBalance",
+  "change",
+  "settlePending",
+  "preferences",
+  "updatePayday",
+  "revisePosted",
+] as const;
+
+test.each(writeNames)("%s applies once for a repeated request", async (name) => {
+  const h = await protectedHousehold();
+  const { writes, accountVersion } = await financialWrites(h);
+  await writes[name](h.owner, "same");
+  const after = await h.dump();
+  expect((await h.read()).accountVersion).toBe(accountVersion + 1);
+  await writes[name](h.owner, "same");
+  expect(await h.dump()).toEqual(after);
+  // The same request ID from the other member is not a retry.
+  await expect(writes[name](h.partner, "same")).rejects.toThrow("Request ID reused");
+  await expect(writes[name](h.partner, "different")).rejects.toThrow("Account changed");
+  expect(await h.dump()).toEqual(after);
+});
+
+test.each(writeNames)("%s lets only one of two racing members through", async (name) => {
+  const h = await protectedHousehold();
+  const { writes, accountVersion } = await financialWrites(h);
+  const results = await Promise.allSettled([
+    writes[name](h.owner, "a"),
+    writes[name](h.partner, "b"),
+  ]);
+  expect(results.map((result) => result.status).sort()).toEqual(["fulfilled", "rejected"]);
+  expect((await h.read()).accountVersion).toBe(accountVersion + 1);
+  expect((await h.dump()).requests.filter((r) => ["a", "b"].includes(r.requestId))).toHaveLength(1);
+});
+
+test.each(writeNames)(
+  "%s needs protection, membership and an open rollout, and changes nothing otherwise",
+  async (name) => {
+    const h = await protectedHousehold();
+    const { writes } = await financialWrites(h);
+    const before = await h.dump();
+    await expect(writes[name](h.owner)).rejects.toThrow("Refresh to make this change");
+    await expect(writes[name](h.t as never, "anonymous")).rejects.toThrow("Not authenticated");
+    await expect(writes[name](h.other, "outsider")).rejects.toThrow();
+    for (const status of ["migrating", "review", "paused"] as const) {
+      await h.t.run((ctx) => ctx.db.patch("billRollouts", h.rolloutId, { status }));
+      await expect(writes[name](h.owner)).rejects.toThrow("Bill changes are paused");
+      await expect(writes[name](h.owner, status)).rejects.toThrow("Bill changes are paused");
+    }
+    expect((await h.read()).rollout).toBe("paused");
+    expect(await h.dump()).toEqual(before);
+  },
+);
+
+/** Fails the named table's next write, after earlier writes in the mutation ran. */
+function failWrites(table: string) {
+  type Syscall = (op: string, args: string) => Promise<string>;
+  const { Convex } = globalThis as unknown as { Convex: { asyncSyscall: unknown } };
+  const getter = Object.getOwnPropertyDescriptor(Convex, "asyncSyscall")!;
+  return vi.spyOn(Convex, "asyncSyscall", "get").mockImplementation(() => {
+    const syscall = getter.get!.call(Convex) as Syscall;
+    return (op: string, args: string) => {
+      if (op === "1.0/insert" && (JSON.parse(args) as { table: string }).table === table)
+        return Promise.reject(new Error("Injected failure"));
+      return syscall(op, args);
+    };
+  });
+}
+
+test.each(writeNames)("%s rolls back entirely when a later write fails", async (name) => {
+  const h = await protectedHousehold();
+  const { writes } = await financialWrites(h);
+  const before = await h.dump();
+  // The request record is always the last write.
+  const spy = failWrites("billRequests");
+  await expect(writes[name](h.owner, "retry")).rejects.toThrow("Injected failure");
+  spy.mockRestore();
+  expect(await h.dump()).toEqual(before);
+  // The same request still works afterwards.
+  await writes[name](h.owner, "retry");
+  expect(await h.dump()).not.toEqual(before);
+});
+
+test("opening an account on the protected writer is deduplicated", async () => {
+  const t = convexTest(schema, modules);
+  await t.run(async (ctx) => {
+    const { householdId } = await insertHousehold(ctx, { owner: "owner" });
+    await ctx.db.insert("billRollouts", { householdId, status: "active" });
+  });
+  const owner = t.withIdentity(testIdentity("owner"));
+  const args = {
+    balance: 900n,
+    bills: [{ name: "Water", date: "2025-01-01", amount: -100n, notes: "", paid: true }],
+  };
+  await expect(owner.mutation(api.bills.openAccount, args)).rejects.toThrow("Refresh");
+  const protect = { requestId: "open", accountVersion: 0 };
+  await owner.mutation(api.bills.openAccount, { ...args, protect });
+  await owner.mutation(api.bills.openAccount, { ...args, protect });
+  const view = (await owner.query(api.bills.view, { limit: 10 }))!;
+  expect(view).toMatchObject({ balance: 900n, accountVersion: 1, plans: [{ slot: 1 }] });
+  expect(view.activity).toHaveLength(2);
+  expect(view.activity.find((row) => row.included)).toMatchObject({
+    actionType: "imported_payment",
+    impact: 0n,
+    planId: view.plans[0]!._id,
+    slot: 0,
+  });
+});
+
+test("corrections and reversals append, leaving the original row as recorded", async () => {
+  const h = await protectedHousehold();
+  const plan = await h.create();
+  await h.owner.mutation(api.bills.change, {
+    protect: await h.protect(),
+    action: {
+      type: "confirm",
+      ref: { id: plan._id, revision: 0 },
+      amount: 1_000n,
+      date: "2026-03-09",
+    },
+  });
+  const original = (await h.read()).activity.find((row) => row.actionType === "payment")!;
+  const revise = async (revision: number, amount: bigint | null) =>
+    h.partner.mutation(api.bills.revisePosted, {
+      protect: await h.protect(),
+      id: original._id,
+      revision,
+      changes:
+        amount === null ? null : { name: "Rent", notes: "fixed", amount, date: "2026-03-08" },
+    });
+  await revise(0, -1_200n);
+  await expect(revise(0, -1_300n)).rejects.toThrow("Transaction changed");
+  await revise(1, null);
+  await expect(revise(2, -1n)).rejects.toThrow("Transaction changed");
+
+  const view = await h.read();
+  expect(view.balance).toBe(10_000n);
+  expect((await h.t.run((ctx) => ctx.db.get(original._id)))!).toMatchObject({
+    amount: -1_000n,
+    date: "2026-03-09",
+  });
+  expect(view.activity.find((row) => row._id === original._id)).toMatchObject({
+    amount: -1_000n,
+    revision: 2,
+    current: { removed: true },
+  });
+  const appended = view.activity.filter((row) => row.originalId === original._id);
+  expect(appended.map((row) => [row.actionType, row.amount, row.impact])).toEqual(
+    expect.arrayContaining([
+      ["correction", -200n, -200n],
+      ["reversal", 1_200n, 1_200n],
+    ]),
+  );
+  for (const row of appended) {
+    expect(row).toMatchObject({
+      planId: plan._id,
+      slot: 0,
+      actorId: expect.any(String),
+      recordedAt: Date.now(),
+    });
+    await expect(
+      h.owner.mutation(api.bills.revisePosted, {
+        protect: await h.protect(),
+        id: row._id,
+        revision: 0,
+        changes: null,
+      }),
+    ).rejects.toThrow("Correct the original transaction");
+  }
+  // The posted ledger still sums to the recorded balance.
+  const ledger = view.activity.reduce((sum, row) => sum + (row.included ? 0n : row.amount), 0n);
+  expect(ledger).toBe(view.postedBalance);
+});
+
+test("pending releases and posts keep the ledger and balance impact apart", async () => {
+  const h = await protectedHousehold();
+  const posted = await h.hold(-300n);
+  const released = await h.hold(-200n);
+  await h.t.run(async (ctx) => {
+    const account = (await ctx.db
+      .query("billAccounts")
+      .withIndex("by_household", (q) => q.eq("householdId", h.householdId))
+      .unique())!;
+    await ctx.db.patch("billAccounts", account._id, { balance: 9_500n });
+  });
+  for (const [id, postedOn] of [
+    [posted, "2026-03-09"],
+    [released, null],
+  ] as const)
+    await h.owner.mutation(api.bills.settlePending, { protect: await h.protect(), id, postedOn });
+  const view = await h.read();
+  expect(view).toMatchObject({ balance: 9_700n, postedBalance: 9_700n, pending: [] });
+  expect(view.activity.find((row) => row.actionType === "pending_post")).toMatchObject({
+    amount: -300n,
+    impact: 0n,
+    pendingId: posted,
+  });
+  expect(view.activity.find((row) => row.actionType === "pending_release")).toMatchObject({
+    amount: 0n,
+    impact: 200n,
+    faceAmount: -200n,
+    pendingId: released,
+  });
+});
+
+test("a manual correction is a checkpoint that lists unpaid bills without resolving them", async () => {
+  const h = await protectedHousehold();
+  expect(await h.owner.query(api.bills.checkpointReview, {})).toBeNull();
+  const late = await h.create();
+  await h.create({ name: "Later", date: "2026-03-11" });
+  await h.create({ name: "Salary", amount: 4_000n, date: "2026-03-01" });
+  const pendingId = await h.hold();
+  const before = await h.dump();
+  await h.partner.mutation(api.bills.correctBalance, {
+    protect: await h.protect(),
+    previous: 10_000n,
+    balance: 1n,
+  });
+  const review = (await h.owner.query(api.bills.checkpointReview, {}))!;
+  expect(review.checkpoint).toMatchObject({
+    previous: 10_000n,
+    balance: 1n,
+    date: "2026-03-10",
+    accountVersion: (await h.read()).accountVersion,
+  });
+  expect(review.incomplete).toBe(false);
+  expect(review.unresolved).toMatchObject([
+    { planId: late._id, slot: 0, date: "2026-01-31", amount: -1_000n, more: true },
+    { planId: late._id, slot: 1, date: "2026-02-28", amount: -1_000n, more: false },
+  ]);
+  expect(review.pending).toEqual([pendingId]);
+  const after = await h.dump();
+  expect(after.plans).toEqual(before.plans);
+  expect(after.pending).toEqual(before.pending);
+  expect((await h.t.run((ctx) => ctx.db.get(review.checkpoint.activityId)))!).toMatchObject({
+    actionType: "balance_correction",
+    impact: -9_999n,
+  });
+  expect(await h.other.query(api.bills.checkpointReview, {})).toBeNull();
+});
+
+/**
+ * A legacy household taken through migration, review and activation, so the
+ * decisions under test are the ones the real review persists.
+ */
+async function reviewedHousehold(holdDate = "2026-03-09") {
+  vi.useFakeTimers();
+  vi.setSystemTime(Date.UTC(2026, 2, 10, 16));
+  const t = convexTest(schema, modules);
+  const { householdId } = await t.run((ctx) => insertHousehold(ctx, { owner: "owner" }));
+  const owner = t.withIdentity(testIdentity("owner"));
+  await owner.mutation(api.bills.openAccount, { balance: 10_000n, bills: [] });
+  const ids = await t.run(async (ctx) => {
+    const plan = (name: string, amount: bigint, date: string) =>
+      ctx.db.insert("billPlans", {
+        householdId,
+        name,
+        notes: "",
+        amount,
+        date,
+        frequency: "Monthly",
+        payday: false,
+        month: date.slice(0, 7),
+        anchor: Number(date.slice(-2)),
+        revision: 0,
+      });
+    const day = (key: string, date: string) =>
+      ctx.db.insert("billPaydays", { householdId, key, date });
+    return {
+      rent: await plan("Rent", -1_000n, "2026-01-31"),
+      gym: await plan("Gym", -50n, "2026-02-01"),
+      insurance: await plan("Insurance", -300n, "2026-03-20"),
+      work: await plan("Work refund", 200n, "2026-04-01"),
+      hold: await ctx.db.insert("billPending", {
+        householdId,
+        name: "Insurance hold",
+        date: holdDate,
+        amount: -300n,
+      }),
+      february: await day("2026-02-2", "2026-02-27"),
+      march: await day("2026-03-1", "2026-03-06"),
+      deposit: await ctx.db.insert("billActivity", {
+        householdId,
+        name: "Payday deposit",
+        notes: "Payday · 2026-03-05",
+        amount: 1_500n,
+        date: "2026-03-05",
+        included: false,
+      }),
+    };
+  });
+  await t.mutation(internal.billMigration.startMigration, { householdId });
+  for (let batch = 0; batch < 12; batch++) {
+    const result = await t.mutation(internal.billMigration.runMigrationBatch, { householdId });
+    if (result.done) break;
+  }
+  const review = (args: FunctionArgs<typeof api.billMigration.submitProvisionalReview>) =>
+    owner.mutation(api.billMigration.submitProvisionalReview, args);
+  await review({
+    sourceKind: "plan",
+    sourceId: ids.rent,
+    decision: "confirm_start_slot",
+    verifiedStartSlot: "2026-03-31",
+  });
+  await review({ sourceKind: "plan", sourceId: ids.gym, decision: "exclude_from_forecast" });
+  await review({
+    sourceKind: "plan",
+    sourceId: ids.work,
+    decision: "confirm_start_slot",
+    verifiedStartSlot: "2026-04-01",
+    reimbursement: true,
+  });
+  await review({
+    sourceKind: "pending",
+    sourceId: ids.hold,
+    decision: "match_pending_to_series",
+    matchedSeriesId: ids.insurance,
+    verifiedStartSlot: "2026-03-20",
+  });
+  for (const sourceId of [ids.february, ids.march])
+    await review({ sourceKind: "payday", sourceId, decision: "exclude_from_forecast" });
+  await review({
+    sourceKind: "activity",
+    sourceId: ids.deposit,
+    decision: "confirm_payday_link",
+    matchedPaydayKey: "2026-03-1",
+  });
+  const rows = () =>
+    t.run(async (ctx) => ({
+      plans: await ctx.db.query("billPlans").collect(),
+      pending: await ctx.db.query("billPending").collect(),
+      paydays: await ctx.db.query("billPaydays").collect(),
+      activity: await ctx.db.query("billActivity").collect(),
+      accounts: await ctx.db.query("billAccounts").collect(),
+      requests: await ctx.db.query("billRequests").collect(),
+    }));
+  const before = await rows();
+  await t.mutation(internal.billMigration.activateRollout, { householdId });
+  const read = async () => (await owner.query(api.bills.view, { limit: 100 }))!;
+  const bill = async (name: string) => (await read()).plans.find((plan) => plan.name === name)!;
+  const ref = async (name: string) => {
+    const { _id: id, revision, slot } = await bill(name);
+    return { id, revision, slot };
+  };
+  let requests = 0;
+  const protect = async () => ({
+    requestId: `reviewed-${++requests}`,
+    accountVersion: (await read()).accountVersion!,
+  });
+  return { t, householdId, owner, ids, rows, before, read, bill, ref, protect };
+}
+
+test("active reads apply review decisions without rewriting legacy rows", async () => {
+  const h = await reviewedHousehold();
+  const view = await h.read();
+  expect(view.plans.map((plan) => plan.name).sort()).toEqual(["Insurance", "Rent", "Work refund"]);
+  // No January or February rent is owed, and the held payment covers March insurance.
+  expect(await h.bill("Rent")).toMatchObject({ date: "2026-03-31", slot: 2 });
+  expect(await h.bill("Insurance")).toMatchObject({ date: "2026-04-20", slot: 1 });
+  expect(await h.bill("Work refund")).toMatchObject({ reimbursement: true });
+  expect(view.funding.records).toEqual(
+    expect.arrayContaining([
+      { key: "2026-02-2", date: "2026-02-27", amount: 0n },
+      { key: "2026-03-1", date: "2026-03-05", amount: 1_500n },
+    ]),
+  );
+  expect(view.activity.find((item) => item._id === h.ids.deposit)?.paydayKey).toBe("2026-03-1");
+  expect(await h.rows()).toEqual(h.before);
+  await expect(
+    h.owner.mutation(api.bills.updatePayday, {
+      protect: await h.protect(),
+      key: "2026-03-1",
+      expected: "2026-03-06",
+      date: "2026-03-06",
+      amount: 1_500n,
+    }),
+  ).rejects.toThrow("Payday changed");
+  await expect(
+    h.owner.mutation(api.bills.change, {
+      protect: await h.protect(),
+      action: { type: "skip", ref: { id: h.ids.gym, revision: 0 } },
+    }),
+  ).rejects.toThrow("Bill not found");
+});
+
+test("the first protected write adopts the reviewed start once, or not at all", async () => {
+  const h = await reviewedHousehold();
+  const args = {
+    protect: await h.protect(),
+    action: {
+      type: "confirm" as const,
+      ref: await h.ref("Rent"),
+      amount: 1_000n,
+      date: "2026-03-10",
+    },
+  };
+  const untouched = await h.rows();
+  const failure = failWrites("billRequests");
+  await expect(h.owner.mutation(api.bills.change, args)).rejects.toThrow("Injected failure");
+  failure.mockRestore();
+  expect(await h.rows()).toEqual(untouched);
+
+  await h.owner.mutation(api.bills.change, args);
+  await h.owner.mutation(api.bills.change, args);
+  expect(await h.bill("Rent")).toMatchObject({ date: "2026-04-30", slot: 3 });
+  expect((await h.read()).balance).toBe(9_000n);
+  const paid = (await h.read()).activity.filter((item) => item.actionType === "payment");
+  expect(paid).toMatchObject([{ slot: 2, originalDate: "2026-03-31", amount: -1_000n }]);
+});
+
+test("a later edit supersedes the reviewed start", async () => {
+  const h = await reviewedHousehold();
+  const { _id, revision, slot, ...plan } = await h.bill("Rent");
+  await h.owner.mutation(api.bills.change, {
+    protect: await h.protect(),
+    action: {
+      type: "save",
+      ref: { id: _id, revision, slot },
+      posted: false,
+      plan: {
+        name: plan.name,
+        notes: plan.notes,
+        amount: plan.amount,
+        date: "2026-03-15",
+        frequency: plan.frequency,
+        payday: plan.payday,
+      },
+    },
+  });
+  expect(await h.bill("Rent")).toMatchObject({ date: "2026-03-15", slot: 2 });
+});
+
+test("checkpoint review and a paused household read the reviewed schedule", async () => {
+  const h = await reviewedHousehold();
+  vi.setSystemTime(Date.UTC(2026, 3, 25, 16));
+  await h.owner.mutation(api.bills.correctBalance, {
+    protect: await h.protect(),
+    previous: 10_000n,
+    balance: 9_000n,
+  });
+  const review = (await h.owner.query(api.bills.checkpointReview, {}))!;
+  expect(review.unresolved.map(({ name, date }) => [name, date])).toEqual([
+    ["Rent", "2026-03-31"],
+    ["Insurance", "2026-04-20"],
+  ]);
+  const active = await h.read();
+  await h.t.mutation(internal.billMigration.pauseRollout, {
+    householdId: h.householdId,
+    reason: "Check totals",
+  });
+  const paused = await h.read();
+  expect(paused).toMatchObject({ rollout: "paused", balance: 9_000n });
+  expect(paused.plans).toEqual(active.plans);
+  expect(await h.owner.query(api.bills.checkpointReview, {})).toEqual(review);
+});
+
+test.each([
+  ["posted before any edit", "2026-03-10", false, undefined],
+  ["backdated long before the hold", "2026-01-01", false, undefined],
+  ["posted after an edit", "2026-03-10", true, undefined],
+  ["released before any edit", null, false, undefined],
+  ["released after an edit", null, true, undefined],
+  ["future dated, released after an edit", null, true, "2026-03-20"],
+])("a matched pending payment %s is counted exactly once", async (_name, postedOn, edit, held) => {
+  const h = await reviewedHousehold(held);
+  if (edit) {
+    const plan = await h.bill("Insurance");
+    await h.owner.mutation(api.bills.change, {
+      protect: await h.protect(),
+      action: {
+        type: "save",
+        ref: await h.ref("Insurance"),
+        posted: false,
+        plan: {
+          name: plan.name,
+          notes: "edited",
+          amount: plan.amount,
+          date: plan.date,
+          frequency: plan.frequency,
+          payday: false,
+        },
+      },
+    });
+  }
+  await h.owner.mutation(api.bills.settlePending, {
+    protect: await h.protect(),
+    id: h.ids.hold,
+    postedOn,
+  });
+  const owed = (await h.read()).plans
+    .filter((plan) => plan.name === "Insurance")
+    .map((plan) => plan.date)
+    .sort();
+  if (postedOn) expect(owed).toEqual(["2026-04-20"]);
+  else expect(owed).toEqual(edit ? ["2026-03-20", "2026-04-20"] : ["2026-03-20"]);
+});
+
+test("rolling back before any write returns the untouched legacy schedule", async () => {
+  const h = await reviewedHousehold();
+  await h.t.mutation(internal.billMigration.rollbackRollout, { householdId: h.householdId });
+  expect(await h.bill("Rent")).toMatchObject({ date: "2026-01-31" });
+  expect((await h.read()).plans).toHaveLength(4);
+  expect(await h.rows()).toEqual(h.before);
+});
+
+test("legacy households keep the old rows, gain a version and may opt into protection", async () => {
+  const t = convexTest(schema, modules);
+  await t.run((ctx) => insertHousehold(ctx, { owner: "owner" }));
+  const owner = t.withIdentity(testIdentity("owner"));
+  await owner.mutation(api.bills.openAccount, { balance: 100n, bills: [] });
+  const protect = { requestId: "once", accountVersion: 1 };
+  const args = { protect, previous: 100n, balance: 50n };
+  await owner.mutation(api.bills.correctBalance, args);
+  await owner.mutation(api.bills.correctBalance, args);
+  const view = (await owner.query(api.bills.view, { limit: 10 }))!;
+  expect(view).toMatchObject({ balance: 50n, accountVersion: 2, rollout: "legacy" });
+  expect(view.activity).toHaveLength(2);
+  expect(view.activity[0]).not.toHaveProperty("actionType");
+  expect(await owner.query(api.bills.checkpointReview, {})).toBeNull();
+  await expect(
+    owner.mutation(api.bills.change, {
+      action: { type: "save", posted: false, scope: "this", plan: monthly },
+    }),
+  ).rejects.toThrow("Edit scopes are not available yet");
+});
+
+/** Turns the reviewed hold into a series edit, which records the covered occurrence. */
+async function editInsurance(h: Awaited<ReturnType<typeof reviewedHousehold>>) {
+  const { name, amount, date, frequency } = await h.bill("Insurance");
+  await h.owner.mutation(api.bills.change, {
+    protect: await h.protect(),
+    action: {
+      type: "save",
+      ref: await h.ref("Insurance"),
+      posted: false,
+      plan: { name, notes: "edited", amount, date, frequency, payday: false },
+    },
+  });
+}
+
+test("a released occurrence keeps its series, slot and original date", async () => {
+  const h = await reviewedHousehold("2026-03-20");
+  await editInsurance(h);
+  await h.owner.mutation(api.bills.settlePending, {
+    protect: await h.protect(),
+    id: h.ids.hold,
+    postedOn: null,
+  });
+  expect((await h.read()).balance).toBe(10_300n);
+  const restored = (await h.read()).plans.find((plan) => plan.date === "2026-03-20")!;
+  expect(restored).toMatchObject({ seriesId: h.ids.insurance, slot: 0, amount: -300n });
+  await h.owner.mutation(api.bills.change, {
+    protect: await h.protect(),
+    action: {
+      type: "confirm",
+      ref: { id: restored._id, revision: restored.revision, slot: 0 },
+      amount: 300n,
+      date: "2026-03-10",
+    },
+  });
+  expect((await h.read()).activity).toContainEqual(
+    expect.objectContaining({
+      actionType: "payment",
+      amount: -300n,
+      planId: h.ids.insurance,
+      slot: 0,
+      originalDate: "2026-03-20",
+    }),
+  );
+});
+
+test("a release is refused when the record of the covered occurrence is missing", async () => {
+  const h = await reviewedHousehold("2026-03-20");
+  await editInsurance(h);
+  await h.t.run(async (ctx) => {
+    for (const row of await ctx.db.query("billActivity").collect())
+      if (row.pendingId === h.ids.hold) await ctx.db.delete("billActivity", row._id);
+  });
+  const before = await h.rows();
+  await expect(
+    h.owner.mutation(api.bills.settlePending, {
+      protect: await h.protect(),
+      id: h.ids.hold,
+      postedOn: null,
+    }),
+  ).rejects.toThrow("Covered payment record not found");
+  expect(await h.rows()).toEqual(before);
+});
+
+test("moving a payday back does not bring its review decision back", async () => {
+  const h = await reviewedHousehold();
+  // Made well after the payday's own month.
+  vi.setSystemTime(Date.UTC(2026, 3, 25, 16));
+  for (const [expected, date] of [
+    ["2026-02-27", "2026-02-25"],
+    ["2026-02-25", "2026-02-27"],
+  ] as const)
+    await h.owner.mutation(api.bills.updatePayday, {
+      protect: await h.protect(),
+      key: "2026-02-2",
+      expected,
+      date,
+    });
+  expect((await h.read()).funding.records).toContainEqual({ key: "2026-02-2", date: "2026-02-27" });
+});
+
+test("payday moves are dated when made and do not bury later corrections", async () => {
+  const h = await protectedHousehold();
+  for (const key of ["2026-04-1", "2026-05-1"])
+    await h.owner.mutation(api.bills.updatePayday, {
+      protect: await h.protect(),
+      key,
+      expected: paydayDate(key, defaultPaydays),
+      date: key.slice(0, 7) + "-08",
+    });
+  await correct(h, 10_000n, 9_000n);
+  const view = (await h.owner.query(api.bills.view, { limit: 2 }))!;
+  expect(view.activity.map((row) => [row.actionType, row.date, row.dueDate])).toEqual([
+    ["balance_correction", "2026-03-10", undefined],
+    ["payday_move", "2026-03-10", "2026-05-08"],
+  ]);
+});
+
+/** Resolved occurrences as [slot, original date, due date], oldest first. */
+async function payments(h: Protected) {
+  return (await h.read()).activity
+    .filter((row) => row.actionType === "payment")
+    .map((row) => [row.slot, row.originalDate, row.dueDate])
+    .sort((a, b) => Number(a[0]) - Number(b[0]));
+}
+
+test("a promoted slot keeps its own original date beside the edited one", async () => {
+  const h = await protectedHousehold();
+  await h.create();
+  await saveSlot(h, "following", 0, { date: "2026-01-15" });
+  await confirmOldest(h);
+  expect((await h.read()).plans[0]).toMatchObject({
+    slot: 1,
+    date: "2026-02-15",
+    originalDate: "2026-02-28",
+  });
+  await correct(h, 9_000n, 8_000n);
+  expect((await reviewOf(h))!.unresolved).toMatchObject([
+    { slot: 1, date: "2026-02-15", originalDate: "2026-02-28" },
+  ]);
+  await confirmOldest(h);
+  expect(await payments(h)).toEqual([
+    [0, "2026-01-31", "2026-01-15"],
+    [1, "2026-02-28", "2026-02-15"],
+  ]);
+});
+
+test.each(["all", "following"] as const)(
+  "repeated edits, then %s, never move the original date of any later slot",
+  async (scope) => {
+    const h = await protectedHousehold();
+    await h.create();
+    await saveSlot(h, "following", 0, { date: "2026-01-15" });
+    await saveSlot(h, scope, 0, { date: "2026-01-10" });
+    await saveSlot(h, "following", 2, { date: "2026-03-05" });
+    await confirmOldest(h);
+    // Edited again after promotion.
+    await saveSlot(h, scope, 1, { date: "2026-02-10", amount: -1_000n, name: "Lease" });
+    for (let paid = 0; paid < 3; paid++) await confirmOldest(h);
+    expect(await payments(h)).toEqual([
+      [0, "2026-01-31", "2026-01-10"],
+      [1, "2026-02-28", "2026-02-10"],
+      // The second edit starts at the oldest slot, so it supersedes the later override.
+      [2, "2026-03-31", "2026-03-10"],
+      [3, "2026-04-30", "2026-04-10"],
+    ]);
+  },
+);
+
+test("a changed frequency keeps the original monthly dates of existing slots", async () => {
+  const h = await protectedHousehold();
+  await h.create();
+  await saveSlot(h, "following", 0, { frequency: "Weekly" as never });
+  await confirmOldest(h);
+  await confirmOldest(h);
+  expect(await payments(h)).toEqual([
+    [0, "2026-01-31", "2026-01-31"],
+    [1, "2026-02-28", "2026-02-07"],
+  ]);
+  expect((await h.read()).plans[0]).toMatchObject({
+    slot: 2,
+    date: "2026-02-14",
+    originalDate: "2026-03-31",
+  });
+});
+
+test("checkpoint review uses a revised correction date and names undated months", async () => {
+  const h = await protectedHousehold();
+  await h.create({ date: "" });
+  await h.create({ date: "2026-03-05" });
+  await correct(h, 10_000n, 9_000n);
+  const review = (await reviewOf(h))!;
+  expect(review.unresolved).toMatchObject([
+    { date: "", month: "2026-03" },
+    { date: "2026-03-05", month: "2026-03" },
+  ]);
+  await h.owner.mutation(api.bills.revisePosted, {
+    protect: await h.protect(),
+    id: review.checkpoint.activityId,
+    revision: 0,
+    changes: { name: "Balance correction", notes: "", amount: -1_000n, date: "2026-03-01" },
+  });
+  const revised = (await reviewOf(h))!;
+  expect(revised.checkpoint.date).toBe("2026-03-01");
+  expect(revised.unresolved).toMatchObject([{ date: "", month: "2026-03" }]);
 });
