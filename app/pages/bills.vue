@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from "vue";
+import { computed, ref } from "vue";
 import type { Id } from "../../convex/_generated/dataModel";
 import { formatCents } from "../../shared/utils/money-cents";
 import { dateLabel } from "../utils/bill-format";
@@ -8,8 +8,10 @@ import BillsSetup from "../components/bills-setup.vue";
 import PaydayEditor from "../components/payday-editor.vue";
 import PostedEditor from "../components/posted-editor.vue";
 import BillsAccountCard from "../components/bills/bills-account-card.vue";
+import BillsActive from "../components/bills/bills-active.vue";
 import BillsActivity from "../components/bills/bills-activity.vue";
 import BillsAttention from "../components/bills/bills-attention.vue";
+import BillsReview from "../components/bills/bills-review.vue";
 import BillsSchedule from "../components/bills/bills-schedule.vue";
 import UiAlertBanner from "../components/ui/alert-banner.vue";
 import UiSegmentedSwitcher from "../components/ui/segmented-switcher.vue";
@@ -34,6 +36,7 @@ const {
   loadEarlier,
   data,
   error,
+  reviewed,
   forecast,
   nextDeposit,
   followingDeposit,
@@ -48,6 +51,20 @@ const settlement = useGuardedAction<Id<"billPending">>();
 const paydayEditor = ref<InstanceType<typeof PaydayEditor>>();
 const postedEditor = ref<InstanceType<typeof PostedEditor>>();
 const editor = ref<InstanceType<typeof BillEditor>>();
+const active = ref<InstanceType<typeof BillsActive>>();
+
+/** Migration and review pause every write until the household is switched over. */
+const writable = computed(() => {
+  const rollout = data.value?.rollout;
+  return rollout !== "migrating" && rollout !== "review" && rollout !== "paused";
+});
+
+const reload = () => window.location.reload();
+
+const addEntry = () => (reviewed.value ? active.value?.add() : editor.value?.open("save"));
+const openSettings = () =>
+  reviewed.value ? active.value?.settings() : paydayEditor.value?.open("settings");
+const correct = () => (reviewed.value ? active.value?.correct() : editor.value?.open("correct"));
 </script>
 
 <template>
@@ -58,29 +75,32 @@ const editor = ref<InstanceType<typeof BillEditor>>();
         <h1>Bills</h1>
       </div>
       <button
-        v-if="data"
+        v-if="data && writable"
         type="button"
         class="btn bills__add"
         data-variant="primary"
         data-size="compact"
-        @click="editor?.open('save')"
+        @click="addEntry"
       >
         + Add entry
       </button>
     </header>
 
-    <UiAlertBanner
-      v-if="error"
-      tone="shortfall"
-      role="alert"
-      title="Couldn’t load the bills account."
-    />
-    <p v-else-if="data === undefined" role="status" class="bills__loading u-overline u-muted">
+    <div v-if="error" class="bills__failure c-stack">
+      <UiAlertBanner tone="shortfall" role="alert" title="Couldn’t load the bills account." />
+      <button type="button" class="btn" data-variant="secondary" @click="reload">Try again</button>
+    </div>
+    <p v-if="!error && data === undefined" role="status" class="bills__loading u-overline u-muted">
       Loading bills…
     </p>
-    <BillsSetup v-else-if="!data" />
+    <BillsSetup v-else-if="!error && data === null" />
 
-    <template v-else-if="forecast">
+    <template v-if="data">
+      <BillsReview
+        v-if="data.rollout === 'migrating' || data.rollout === 'review'"
+        :account="data"
+        :today="today"
+      />
       <div class="bills__controls c-stack">
         <UiSegmentedSwitcher v-model="viewTab" :options="viewOptions" aria-label="Bills view" />
 
@@ -119,20 +139,22 @@ const editor = ref<InstanceType<typeof BillEditor>>();
               This month
             </button>
             <button
+              v-if="writable"
               type="button"
               class="btn bills__util-btn"
               data-variant="secondary"
               data-size="compact"
-              @click="paydayEditor?.open('settings')"
+              @click="openSettings"
             >
               Payday settings
             </button>
             <button
+              v-if="writable"
               type="button"
               class="btn bills__util-btn"
               data-variant="secondary"
               data-size="compact"
-              @click="editor?.open('correct')"
+              @click="correct"
             >
               Correct balance
             </button>
@@ -140,7 +162,26 @@ const editor = ref<InstanceType<typeof BillEditor>>();
         </div>
       </div>
 
-      <div class="bills__grid c-ledger-grid">
+      <BillsActive
+        v-if="reviewed"
+        ref="active"
+        :account="data"
+        :today="today"
+        :start="start"
+        :current="current"
+        :activity="activity"
+        :short-month-label="shortMonthLabel"
+        :query-error="error ?? null"
+        :pending="pending"
+        :transactions="transactions"
+        :has-earlier="hasEarlier"
+        :limit="limit"
+        :guard="settlement"
+        @load-earlier="loadEarlier"
+        @select-month="selectMonth"
+      />
+
+      <div v-else-if="forecast" class="bills__grid c-ledger-grid">
         <div class="bills__rail c-stack">
           <BillsAccountCard
             :account="data"
@@ -150,6 +191,7 @@ const editor = ref<InstanceType<typeof BillEditor>>();
             :current="current"
             :future="future"
             :past="past"
+            :read-only="!writable"
             :next-deposit="nextDeposit"
             :following-deposit="followingDeposit"
             @move-payday="paydayEditor?.open('move', $event)"
@@ -165,48 +207,53 @@ const editor = ref<InstanceType<typeof BillEditor>>();
             :detail="`The projected ${formatCents(nextDeposit.projectedAmount)} deposit arrives after this gap.`"
           />
 
-          <div
-            v-for="missed in start === current ? forecast.awaiting : []"
-            :key="missed.key"
-            class="bills__missed c-split"
-          >
-            <div class="bills__missed-copy">
-              <span class="u-overline u-warning">Awaiting confirmation</span>
-              <strong>{{ dateLabel(missed.date, today) }}</strong>
-            </div>
-            <button
-              type="button"
-              class="btn"
-              data-variant="secondary"
-              data-size="compact"
-              @click="paydayEditor?.open('confirm', missed)"
+          <!-- Disabled while a household is migrating: the server refuses every write. -->
+          <fieldset class="bills__gate c-stack" :disabled="!writable">
+            <div
+              v-for="missed in start === current ? forecast.awaiting : []"
+              :key="missed.key"
+              class="bills__missed c-split"
             >
-              Review
-            </button>
-          </div>
+              <div class="bills__missed-copy">
+                <span class="u-overline u-warning">Awaiting confirmation</span>
+                <strong>{{ dateLabel(missed.date, today) }}</strong>
+              </div>
+              <button
+                type="button"
+                class="btn"
+                data-variant="secondary"
+                data-size="compact"
+                @click="paydayEditor?.open('confirm', missed)"
+              >
+                Review
+              </button>
+            </div>
 
-          <BillsAttention
-            :bills="attentionBills"
-            :today="today"
-            @edit="editor?.open('save', $event)"
-            @confirm="editor?.open('confirm', $event)"
-          />
+            <BillsAttention
+              :bills="attentionBills"
+              :today="today"
+              @edit="editor?.open('save', $event)"
+              @confirm="editor?.open('confirm', $event)"
+            />
+          </fieldset>
         </div>
 
-        <BillsSchedule
-          v-if="!activity"
-          :timeline="forecast.timeline"
-          :obligations="forecast.obligations"
-          :short-month-label="shortMonthLabel"
-          :today="today"
-          :past="past"
-          @confirm-payday="paydayEditor?.open('confirm', $event)"
-          @edit-bill="editor?.open('save', $event)"
-          @confirm-bill="editor?.open('confirm', $event)"
-        />
+        <fieldset v-if="!activity" class="bills__gate" :disabled="!writable">
+          <BillsSchedule
+            :timeline="forecast.timeline"
+            :obligations="forecast.obligations"
+            :short-month-label="shortMonthLabel"
+            :today="today"
+            :past="past"
+            @confirm-payday="paydayEditor?.open('confirm', $event)"
+            @edit-bill="editor?.open('save', $event)"
+            @confirm-bill="editor?.open('confirm', $event)"
+          />
+        </fieldset>
 
         <BillsActivity
           v-else
+          :read-only="!writable"
           :pending="pending"
           :transactions="transactions"
           :today="today"
@@ -219,12 +266,19 @@ const editor = ref<InstanceType<typeof BillEditor>>();
       </div>
 
       <PostedEditor
+        v-if="!reviewed"
         ref="postedEditor"
         :today="today"
         @saved="selectMonth($event.slice(0, 7) + '-01')"
       />
-      <PaydayEditor ref="paydayEditor" :settings="data.funding.preferences" :today="today" />
+      <PaydayEditor
+        v-if="!reviewed"
+        ref="paydayEditor"
+        :settings="data.funding.preferences"
+        :today="today"
+      />
       <BillEditor
+        v-if="!reviewed"
         ref="editor"
         :balance="data.balance"
         :today="today"
@@ -316,6 +370,13 @@ const editor = ref<InstanceType<typeof BillEditor>>();
 
   .bills__rail {
     --stack-space: var(--space-md);
+  }
+
+  .bills__gate {
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
   }
 
   .bills__missed {

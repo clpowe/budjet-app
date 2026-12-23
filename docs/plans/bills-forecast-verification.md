@@ -36,7 +36,16 @@ Known limitations:
 - A confirmed payday without a stored expectation compares against the current default. This covers confirmations made outside the protected writer.
 - `updatePayday` still accepts slots dated before the account opened.
 
-## Phase 5 follow-ups
+## Phase 5 — UI Refinement
 
-- Refresh stale previews before writes.
-- Undo should use the server applied amount.
+The reviewed-household Bills page now shows the recorded balance, one status, overdue bills above the schedule, single and bulk resolution, payday planning, edit scopes, Activity with undo and checkpoint choices, migration review, and loading, failure and retry states. Legacy households keep the previous page. Migrating and review households cannot write from it. Both earlier follow-ups are done: previews refresh before writes, and undo shows the server's applied amount.
+
+The Opus 5.6 review found two blockers: editing an undated bill gave it a fixed date, and a shortfall just past the selected month could show as funded. Both are fixed and Opus confirmed them on re-review. Five minor findings from the same review were also fixed. Two small regressions from those fixes (an overstated 30-day deficit and a blocked month jump) were fixed afterwards and covered by the final gate, without another review.
+
+Final gate: `vp check`, `vp test` (581 tests), `vp run typecheck`, `vp run build` and `vp run test:e2e` (17 tests) passed. `tests/playwright/bills.spec.ts` runs migration review, activation, keyboard focus return, a two-member conflict, checkpoint undo and payday planning on the harness's disposable local backend, with screenshots at 320, 412 and 1280 pixels. Long lists (load more, the 50-item selection limit) are not exercised in a browser. No screen reader or physical device was used. No production data was migrated, no real household was activated and nothing was deployed.
+
+Known limitations:
+
+- A missed payday can only be confirmed (including at $0), not moved or skipped. Until then it takes priority over the overdue action.
+- Removing a payment made before a balance correction asks for Undo on the server, but the editor shows a generic retry message.
+- A corrected Activity row shows the corrected amount beside the original running balance, with the difference on its own row.

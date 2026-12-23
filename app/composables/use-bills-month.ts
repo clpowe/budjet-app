@@ -7,7 +7,10 @@ import { addLocalDays, formatLocalDate, getNextMonthStart } from "../../shared/u
 export type BillsAccount = NonNullable<FunctionReturnType<typeof api.bills.view>>;
 export type PlanDoc = BillsAccount["plans"][number];
 export type PendingEntry = BillsAccount["pending"][number];
-export type ActivityDoc = BillsAccount["activity"][number];
+export type ActivityDoc = BillsAccount["activity"][number] & {
+  /** Set on a corrected row: what it now says. */
+  current?: { name: string; notes: string; amount: bigint; date: string; removed: boolean };
+};
 export type ActivityTransaction = ActivityDoc & { balance: bigint };
 export type BillsForecast = ReturnType<typeof outlook<PlanDoc>>;
 export type TimelineRow = BillsForecast["timeline"][number];
@@ -67,8 +70,13 @@ export function useBillsMonth() {
     { flush: "post" },
   );
 
+  /** Reviewed households use the protected view and its own forecast. */
+  const reviewed = computed(
+    () => data.value?.rollout === "active" || data.value?.rollout === "paused",
+  );
+
   const forecast = computed(() =>
-    data.value
+    data.value && !reviewed.value
       ? outlook(data.value.plans, data.value.balance, today.value, start.value, data.value.funding)
       : null,
   );
@@ -140,6 +148,7 @@ export function useBillsMonth() {
     loadEarlier,
     data,
     error,
+    reviewed,
     forecast,
     nextDeposit,
     followingDeposit,

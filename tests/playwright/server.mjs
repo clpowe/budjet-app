@@ -14,6 +14,9 @@ for (const key of Object.keys(env)) {
 }
 env.CONVEX_AGENT_MODE = "anonymous";
 env.NUXT_TELEMETRY_DISABLED = "1";
+// Lets a spec run operator functions against this throwaway backend, never another one.
+const handoff = join(tmpdir(), `daily-funds-pw-${origin.port}.json`);
+writeFileSync(handoff, JSON.stringify({ cwd }));
 const children = new Set();
 let stopping = false;
 function stop(code) {
@@ -26,7 +29,10 @@ function stop(code) {
 }
 process.on("SIGTERM", () => stop(0));
 process.on("SIGINT", () => stop(0));
-process.on("exit", () => rmSync(cwd, { recursive: true, force: true }));
+process.on("exit", () => {
+  rmSync(cwd, { recursive: true, force: true });
+  rmSync(handoff, { force: true });
+});
 function start(command, args) {
   const child = spawn(command, args, { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
   children.add(child);

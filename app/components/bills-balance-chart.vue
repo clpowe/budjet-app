@@ -6,10 +6,9 @@ import { scaleLinear } from "@tanstack/charts/scales/linear";
 import { tooltip } from "@tanstack/charts/tooltip";
 import { Chart } from "@tanstack/charts/vue";
 import { curveStepAfter } from "d3-shape";
-import type { outlook } from "../../shared/utils/bills";
 import { formatLocalDate } from "../../shared/utils/local-date";
 import { formatCents } from "../../shared/utils/money-cents";
-import { dailyBillBalances } from "../utils/bill-balances";
+import { dailyBillBalances, type BalanceTimeline } from "../utils/bill-balances";
 import {
   axisLabels,
   chartBase,
@@ -21,7 +20,7 @@ import {
 
 const props = withDefaults(
   defineProps<{
-    forecast: Pick<ReturnType<typeof outlook>, "opening" | "timeline">;
+    forecast: BalanceTimeline;
     firstDay: string;
     cushion?: bigint;
   }>(),

@@ -6,7 +6,13 @@ import { formatAbsoluteFixedInput, readAmount } from "../utils/money-input";
 import MoneyDirectionSwitcher from "./money-direction-switcher.vue";
 import UiAppSheet from "./ui/app-sheet.vue";
 
-defineProps<{ today: string }>();
+const props = defineProps<{
+  today: string;
+  /** Set on a reviewed household, whose writes must name the account version. */
+  accountVersion?: number;
+}>();
+const protect = useBillWrites();
+let seenVersion: number | undefined;
 const emit = defineEmits<{ saved: [date: string] }>();
 const client = useConvexClient();
 const connected = useConnected();
@@ -22,7 +28,14 @@ const date = ref("");
 
 const title = computed(() => (removing.value ? "Remove transaction?" : "Edit posted transaction"));
 
-function open(item: Doc<"billActivity">) {
+type Editable = Doc<"billActivity"> & {
+  current?: { name: string; notes: string; amount: bigint; date: string };
+};
+
+function open(recorded: Editable) {
+  seenVersion = props.accountVersion;
+  // A corrected row is edited as it now reads.
+  const item = { ...recorded, ...recorded.current };
   original.value = item;
   name.value = item.name;
   notes.value = item.notes;
@@ -55,10 +68,10 @@ async function submit() {
   await run(
     true,
     async () => {
+      const args = { id: item._id, revision: item.revision ?? 0, changes };
       await client.mutation(api.bills.revisePosted, {
-        id: item._id,
-        revision: item.revision ?? 0,
-        changes,
+        ...args,
+        ...protect(seenVersion, "revise", args),
       });
       sheet.value?.close();
       if (changes) emit("saved", changes.date);
