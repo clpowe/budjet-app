@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from "vue";
-import { formatCents } from "../../../shared/utils/money-cents";
+import { formatCompactMoney } from "../../../shared/utils/money-cents";
 
 const props = withDefaults(
   defineProps<{
@@ -24,11 +24,6 @@ const props = withDefaults(
     label: "Allowance progress",
   },
 );
-
-function formatCompactMoney(cents: bigint): string {
-  const formatted = formatCents(cents);
-  return formatted.endsWith(".00") ? formatted.slice(0, -3) : formatted;
-}
 
 const isOver = computed(() => {
   if (props.over !== undefined) return props.over;

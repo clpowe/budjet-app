@@ -1,28 +1,36 @@
 <script setup lang="ts">
 import { api } from "../../convex/_generated/api";
-import { formatCents } from "../../shared/utils/money-cents";
+import { formatCompactMoney } from "../../shared/utils/money-cents";
 
 const props = defineProps<{ cents: bigint }>();
-const connected = useState<boolean>("connected");
+const connected = useConnected();
 const client = useConvexClient();
 
 const input = ref("");
 const feedback = ref("");
 const isError = ref(false);
-const busy = ref(false);
+// Keep the previous feedback text visible while a retry is pending.
+const { busy, run } = useGuardedAction(
+  computed({
+    get: () => (isError.value ? feedback.value : ""),
+    set(message) {
+      isError.value = Boolean(message);
+      if (message) feedback.value = message;
+    },
+  }),
+);
 
 watch(
   () => props.cents,
   (value) => {
-    input.value = formatCents(value).replace(/[$,]/g, "");
+    input.value = formatSignedFixedInput(value);
   },
   { immediate: true },
 );
 
 const monthlyEstimate = computed(() => {
   const activeDaily = readAmount(input.value) ?? props.cents;
-  const formatted = formatCents(activeDaily * 30n);
-  return `${formatted.replace(/\.00$/, "")} / MO`;
+  return `${formatCompactMoney(activeDaily * 30n)} / MO`;
 });
 
 async function save() {
@@ -32,17 +40,14 @@ async function save() {
     feedback.value = "Enter a positive amount with up to two decimal places.";
     return;
   }
-  busy.value = true;
-  isError.value = false;
-  try {
-    await client.mutation(api.households.setDailyBudget, { cents });
-    feedback.value = "Daily budget saved.";
-  } catch {
-    isError.value = true;
-    feedback.value = "Couldn’t save. Try again.";
-  } finally {
-    busy.value = false;
-  }
+  await run(
+    true,
+    async () => {
+      await client.mutation(api.households.setDailyBudget, { cents });
+      feedback.value = "Daily budget saved.";
+    },
+    "Couldn’t save. Try again.",
+  );
 }
 </script>
 

@@ -19,6 +19,7 @@ import type * as lib_auth_origin from "../lib/auth_origin.js";
 import type * as lib_bill_fields from "../lib/bill_fields.js";
 import type * as lib_helpers from "../lib/helpers.js";
 import type * as lib_household_access from "../lib/household_access.js";
+import type * as lib_local_date_validation from "../lib/local_date_validation.js";
 import type * as savings from "../savings.js";
 import type * as test_utils_seed from "../test_utils/seed.js";
 import type * as users from "../users.js";
@@ -41,6 +42,7 @@ declare const fullApi: ApiFromModules<{
   "lib/bill_fields": typeof lib_bill_fields;
   "lib/helpers": typeof lib_helpers;
   "lib/household_access": typeof lib_household_access;
+  "lib/local_date_validation": typeof lib_local_date_validation;
   savings: typeof savings;
   "test_utils/seed": typeof test_utils_seed;
   users: typeof users;

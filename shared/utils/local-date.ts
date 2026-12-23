@@ -35,12 +35,6 @@ export function getLocalDateKey(timestamp: number, timeZone: string): string {
     .toString();
 }
 
-export function getNextLocalDate(localDate: string, timeZone: string): string {
-  assertValidTimeZone(timeZone);
-
-  return parseLocalDate(localDate).add({ days: 1 }).toString();
-}
-
 export function getNextMonthStart(localDate: string): string {
   return parseLocalDate(localDate).with({ day: 1 }).add({ months: 1 }).toString();
 }

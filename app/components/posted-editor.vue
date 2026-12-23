@@ -2,19 +2,18 @@
 import { api } from "../../convex/_generated/api";
 import type { Doc } from "../../convex/_generated/dataModel";
 import { formatCents } from "../../shared/utils/money-cents";
-import { readAmount } from "../utils/read-amount";
+import { formatAbsoluteFixedInput, readAmount } from "../utils/money-input";
 import UiAppSheet from "./ui/app-sheet.vue";
 import UiSegmentedSwitcher from "./ui/segmented-switcher.vue";
 
 defineProps<{ today: string }>();
 const emit = defineEmits<{ saved: [date: string] }>();
 const client = useConvexClient();
-const connected = useState<boolean>("connected");
+const connected = useConnected();
 const sheet = ref<InstanceType<typeof UiAppSheet>>();
 const original = shallowRef<Doc<"billActivity">>();
 const removing = ref(false);
-const busy = ref(false);
-const error = ref("");
+const { busy, error, run } = useGuardedAction();
 const name = ref("");
 const notes = ref("");
 const amount = ref("");
@@ -41,7 +40,7 @@ function open(item: Doc<"billActivity">) {
   notes.value = item.notes;
   date.value = item.date;
   incoming.value = item.amount > 0n;
-  amount.value = formatCents(item.amount).replace(/[-$,]/g, "");
+  amount.value = formatAbsoluteFixedInput(item.amount);
   removing.value = false;
   error.value = "";
   sheet.value?.open();
@@ -65,21 +64,19 @@ async function submit() {
           date: date.value,
           amount: incoming.value ? cents : -cents,
         };
-  busy.value = true;
-  error.value = "";
-  try {
-    await client.mutation(api.bills.revisePosted, {
-      id: item._id,
-      revision: item.revision ?? 0,
-      changes,
-    });
-    sheet.value?.close();
-    if (changes) emit("saved", changes.date);
-  } catch {
-    error.value = "Couldn’t update this transaction. Reopen it to check for changes and try again.";
-  } finally {
-    busy.value = false;
-  }
+  await run(
+    true,
+    async () => {
+      await client.mutation(api.bills.revisePosted, {
+        id: item._id,
+        revision: item.revision ?? 0,
+        changes,
+      });
+      sheet.value?.close();
+      if (changes) emit("saved", changes.date);
+    },
+    "Couldn’t update this transaction. Reopen it to check for changes and try again.",
+  );
 }
 </script>
 

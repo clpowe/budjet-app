@@ -3,6 +3,7 @@
 import { convexTest, type TestConvex } from "convex-test";
 import { expect, test } from "vitest";
 import { api } from "./_generated/api";
+import { INACTIVE_GOALS_PAGE_SIZE } from "./goals";
 import schema from "./schema";
 
 const modules = import.meta.glob("./**/*.ts");
@@ -118,13 +119,6 @@ async function seedHouseholds(t: TestConvex<typeof schema>) {
   });
 }
 
-function firstPage() {
-  return {
-    numItems: 25,
-    cursor: null,
-  };
-}
-
 test("creates trimmed items in the authenticated household", async () => {
   const t = convexTest(schema, modules);
   const seeded = await seedHouseholds(t);
@@ -160,48 +154,30 @@ test("creates trimmed items in the authenticated household", async () => {
   ).rejects.toThrow("Estimated cost must be greater than zero");
 });
 
-test("lists the bounded active queue and one paginated inactive section", async () => {
+test("lists bounded active and inactive sections in order and isolates households", async () => {
   const t = convexTest(schema, modules);
   await seedHouseholds(t);
   const asOwner = t.withIdentity({ tokenIdentifier: "test|owner" });
   const asOther = t.withIdentity({ tokenIdentifier: "test|other" });
 
-  const active = await asOwner.query(api.goals.list);
+  const ownerList = await asOwner.query(api.goals.list);
 
-  expect(active.active.map((item) => [item.name, item.order])).toEqual([
+  expect(ownerList.active.map((item) => [item.name, item.order])).toEqual([
     ["Camera", 0],
     ["Trip", 1],
   ]);
+  expect(ownerList.onHold).toHaveLength(INACTIVE_GOALS_PAGE_SIZE);
+  expect(ownerList.onHold.map((item) => item.name)).toEqual(
+    Array.from({ length: INACTIVE_GOALS_PAGE_SIZE }, (_, offset) => `Not now ${25 - offset}`),
+  );
+  expect(ownerList.ideas).toEqual([]);
+  expect(ownerList.purchased).toEqual([]);
 
-  const notNow = await asOwner.query(api.goals.listSection, {
-    status: "on_hold",
-    paginationOpts: firstPage(),
-  });
-
-  expect(notNow.page).toHaveLength(25);
-  expect(notNow.isDone).toBe(false);
-
-  const otherActive = await asOther.query(api.goals.list);
-  expect(otherActive.active).toEqual([]);
-
-  const ownerConsidering = await asOwner.query(api.goals.listSection, {
-    status: "idea",
-    paginationOpts: firstPage(),
-  });
-
-  const otherConsidering = await asOther.query(api.goals.listSection, {
-    status: "idea",
-    paginationOpts: firstPage(),
-  });
-
-  const otherNotNow = await asOther.query(api.goals.listSection, {
-    status: "on_hold",
-    paginationOpts: firstPage(),
-  });
-
-  expect(ownerConsidering.page).toEqual([]);
-  expect(otherConsidering.page.map((item) => item.name)).toEqual(["Other household item"]);
-  expect(otherNotNow.page).toEqual([]);
+  const otherList = await asOther.query(api.goals.list);
+  expect(otherList.active).toEqual([]);
+  expect(otherList.ideas.map((item) => item.name)).toEqual(["Other household item"]);
+  expect(otherList.onHold).toEqual([]);
+  expect(otherList.purchased).toEqual([]);
 });
 
 test("allows household members to edit items but blocks other households", async () => {
@@ -449,4 +425,50 @@ test("removes unpurchased goals and compacts the active queue", async () => {
   expect(after.active.map((goal) => [goal._id, goal.order, goal.queuePosition])).toEqual([
     [seeded.tripId, 0, 1],
   ]);
+});
+
+test("allows omitted and epoch-zero target dates and rejects non-finite target dates", async () => {
+  const t = convexTest(schema, modules);
+  const seeded = await seedHouseholds(t);
+  const asOwner = t.withIdentity({ tokenIdentifier: "test|owner" });
+
+  const withoutTarget = await asOwner.mutation(api.goals.create, {
+    name: "No deadline",
+    estimatedCostCents: 2_500n,
+    priority: "low",
+    notes: "",
+  });
+  expect(withoutTarget.targetDate).toBeUndefined();
+
+  const epochTarget = await asOwner.mutation(api.goals.create, {
+    name: "Epoch target",
+    estimatedCostCents: 2_500n,
+    priority: "low",
+    targetDate: 0,
+    notes: "",
+  });
+  expect(epochTarget.targetDate).toBe(0);
+
+  for (const targetDate of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+    await expect(
+      asOwner.mutation(api.goals.create, {
+        name: "Invalid target",
+        estimatedCostCents: 2_500n,
+        priority: "medium",
+        targetDate,
+        notes: "",
+      }),
+    ).rejects.toThrow("Target date must be finite");
+
+    await expect(
+      asOwner.mutation(api.goals.update, {
+        goalId: seeded.cameraId,
+        name: "Camera",
+        estimatedCostCents: 10_000n,
+        priority: "high",
+        targetDate,
+        notes: "",
+      }),
+    ).rejects.toThrow("Target date must be finite");
+  }
 });

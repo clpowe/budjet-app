@@ -1,4 +1,4 @@
-import { LOCAL_DATE_PATTERN } from "../../shared/utils/local-date.ts";
+import { countLocalDays, LOCAL_DATE_PATTERN } from "../../shared/utils/local-date.ts";
 
 export type GoalGuidance =
   | { kind: "ready" }
@@ -36,13 +36,13 @@ function localDateToTimestamp(localDate: string): number | undefined {
   return timestamp;
 }
 
+/** Whole days from `fromLocalDate` to `toLocalDate`; reversed ranges clamp to 0 and invalid dates yield undefined. */
 function dayDistance(fromLocalDate: string, toLocalDate: string): number | undefined {
-  const fromTimestamp = localDateToTimestamp(fromLocalDate);
-  const toTimestamp = localDateToTimestamp(toLocalDate);
-
-  if (fromTimestamp === undefined || toTimestamp === undefined) return undefined;
-
-  return Math.round((toTimestamp - fromTimestamp) / 86_400_000);
+  try {
+    return countLocalDays(fromLocalDate, toLocalDate);
+  } catch {
+    return undefined;
+  }
 }
 
 function addLocalDays(localDate: string, days: number): string | undefined {

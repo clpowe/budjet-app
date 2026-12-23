@@ -154,6 +154,7 @@ test("rejects unauthenticated and cross-household expense writes", async () => {
 
   const t = convexTest(schema, modules);
   const seeded = await seedHouseholds(t);
+  const asOwner = t.withIdentity({ tokenIdentifier: "test|owner" });
   const asOther = t.withIdentity({ tokenIdentifier: "test|other" });
 
   await expect(
@@ -185,12 +186,29 @@ test("rejects unauthenticated and cross-household expense writes", async () => {
     }),
   ).rejects.toThrow("Expense not found");
 
-  await expect(asOther.mutation(api.expenses.deleteExpense, { expenseId })).rejects.toThrow(
-    "Expense not found",
-  );
+  await expect(
+    asOther.mutation(api.expenses.toggleRemoval, { expenseId, undo: false }),
+  ).rejects.toThrow("Expense not found");
+
+  await asOwner.mutation(api.expenses.toggleRemoval, { expenseId, undo: false });
+  const removed = await t.run(async (ctx) => await ctx.db.get("expenses", expenseId));
+  if (removed?.removedAt === undefined) {
+    throw new Error("Expected expense to record removedAt");
+  }
+
+  await expect(
+    asOther.mutation(api.expenses.toggleRemoval, { expenseId, undo: true }),
+  ).rejects.toThrow("Expense not found");
+
+  await expect(
+    asOther.mutation(api.expenses.discardRemoved, {
+      expenseId,
+      removedAt: removed.removedAt,
+    }),
+  ).rejects.toThrow("Expense not found");
 
   const expense = await t.run(async (ctx) => await ctx.db.get("expenses", expenseId));
-  expect(expense).not.toBeNull();
+  expect(expense).toMatchObject({ _id: expenseId, removedAt: removed.removedAt });
 });
 
 test("updates day and deletes expenses cleanly", async () => {
@@ -225,10 +243,18 @@ test("updates day and deletes expenses cleanly", async () => {
     localDate: "2026-03-11",
   });
 
-  expect(await asOwner.query(api.expenses.listDailyExpenses, { asOfTimestamp: march10 })).toEqual(
-    [],
-  );
-  expect(await asOwner.query(api.expenses.listDailyExpenses, { asOfTimestamp: march11 })).toEqual([
+  expect(
+    await asOwner.query(api.expenses.listMyExpenses, {
+      startLocalDate: "2026-03-10",
+      endExclusiveLocalDate: "2026-03-11",
+    }),
+  ).toEqual([]);
+  expect(
+    await asOwner.query(api.expenses.listMyExpenses, {
+      startLocalDate: "2026-03-11",
+      endExclusiveLocalDate: "2026-03-12",
+    }),
+  ).toEqual([
     expect.objectContaining({
       _id: expense._id,
       amountCents: 1_500n,
@@ -237,7 +263,23 @@ test("updates day and deletes expenses cleanly", async () => {
     }),
   ]);
 
-  await asOwner.mutation(api.expenses.deleteExpense, { expenseId: expense._id });
+  await asOwner.mutation(api.expenses.toggleRemoval, { expenseId: expense._id, undo: false });
+  const removed = await t.run(async (ctx) => await ctx.db.get("expenses", expense._id));
+  if (removed?.removedAt === undefined) {
+    throw new Error("Expected expense to record removedAt");
+  }
+
+  expect(
+    await asOwner.query(api.expenses.listMyExpenses, {
+      startLocalDate: "2026-03-11",
+      endExclusiveLocalDate: "2026-03-12",
+    }),
+  ).toEqual([]);
+
+  await asOwner.mutation(api.expenses.discardRemoved, {
+    expenseId: expense._id,
+    removedAt: removed.removedAt,
+  });
   expect(await t.run(async (ctx) => await ctx.db.get("expenses", expense._id))).toBeNull();
 });
 
@@ -279,12 +321,20 @@ test("editing an expense after a time-zone change keeps it on its original local
     amountCents: 2_500n,
   });
 
-  expect(await asOwner.query(api.expenses.listDailyExpenses, { asOfTimestamp: march10 })).toEqual([
+  expect(
+    await asOwner.query(api.expenses.listMyExpenses, {
+      startLocalDate: "2026-03-10",
+      endExclusiveLocalDate: "2026-03-11",
+    }),
+  ).toEqual([
     expect.objectContaining({ localDate: "2026-03-10", notes: "with tip", amountCents: 2_500n }),
   ]);
-  expect(await asOwner.query(api.expenses.listDailyExpenses, { asOfTimestamp: march11 })).toEqual(
-    [],
-  );
+  expect(
+    await asOwner.query(api.expenses.listMyExpenses, {
+      startLocalDate: "2026-03-11",
+      endExclusiveLocalDate: "2026-03-12",
+    }),
+  ).toEqual([]);
 
   await asOwner.mutation(api.expenses.updateExpense, {
     expenseId: expense._id,
@@ -294,12 +344,18 @@ test("editing an expense after a time-zone change keeps it on its original local
     localDate: "2026-03-11",
   });
 
-  expect(await asOwner.query(api.expenses.listDailyExpenses, { asOfTimestamp: march10 })).toEqual(
-    [],
-  );
-  expect(await asOwner.query(api.expenses.listDailyExpenses, { asOfTimestamp: march11 })).toEqual([
-    expect.objectContaining({ localDate: "2026-03-11", amountCents: 2_500n }),
-  ]);
+  expect(
+    await asOwner.query(api.expenses.listMyExpenses, {
+      startLocalDate: "2026-03-10",
+      endExclusiveLocalDate: "2026-03-11",
+    }),
+  ).toEqual([]);
+  expect(
+    await asOwner.query(api.expenses.listMyExpenses, {
+      startLocalDate: "2026-03-11",
+      endExclusiveLocalDate: "2026-03-12",
+    }),
+  ).toEqual([expect.objectContaining({ localDate: "2026-03-11", amountCents: 2_500n })]);
 });
 
 test("lists expenses in a local-date range for the caller's household only", async () => {
@@ -420,4 +476,112 @@ test("spendingByMonth rejects an end that is not a month start or months outside
       owner.query(api.expenses.spendingByMonth, { end: "2026-01-01", months }),
     ).rejects.toThrow("Months must be between 1 and 12");
   }
+});
+
+test("rejects invalid calendar and malformed local dates on create and update", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(march10);
+
+  const t = convexTest(schema, modules);
+  const seeded = await seedHouseholds(t);
+  const asOwner = t.withIdentity({ tokenIdentifier: "test|owner" });
+
+  await expect(
+    asOwner.mutation(api.expenses.createExpense, {
+      name: "Non-leap day",
+      notes: "",
+      amountCents: 500n,
+      localDate: "2026-02-29",
+    }),
+  ).rejects.toThrow("Local date is invalid");
+
+  await expect(
+    asOwner.mutation(api.expenses.createExpense, {
+      name: "Bad format",
+      notes: "",
+      amountCents: 500n,
+      localDate: "2026-3-10",
+    }),
+  ).rejects.toThrow("Local date must use YYYY-MM-DD format");
+
+  await asOwner.mutation(api.expenses.createExpense, {
+    name: "Valid",
+    notes: "",
+    amountCents: 500n,
+    localDate: "2026-03-10",
+  });
+
+  const expense = await t.run(async (ctx) => {
+    return await ctx.db
+      .query("expenses")
+      .withIndex("by_household_and_local_date", (q) => q.eq("householdId", seeded.householdId))
+      .unique();
+  });
+
+  if (!expense) throw new Error("Expected the created expense");
+
+  await expect(
+    asOwner.mutation(api.expenses.updateExpense, {
+      expenseId: expense._id,
+      name: "Invalid update",
+      notes: "",
+      amountCents: 700n,
+      localDate: "2026-02-30",
+    }),
+  ).rejects.toThrow("Local date is invalid");
+
+  expect(await t.run(async (ctx) => await ctx.db.get("expenses", expense._id))).toMatchObject({
+    name: "Valid",
+    amountCents: 500n,
+    localDate: "2026-03-10",
+  });
+});
+
+test("honors pending household time-zone cutover for expense local-date validation", async () => {
+  vi.useFakeTimers();
+  const cutover = Date.UTC(2026, 2, 11, 3, 45);
+  vi.setSystemTime(cutover - 60_000);
+
+  const t = convexTest(schema, modules);
+  const seeded = await seedHouseholds(t);
+  await t.run(async (ctx) => {
+    await ctx.db.patch("households", seeded.householdId, {
+      timeZone: "America/New_York",
+      pendingTimeZone: "UTC",
+      pendingTimeZoneEffectiveAt: cutover,
+    });
+  });
+
+  const asOwner = t.withIdentity({ tokenIdentifier: "test|owner" });
+
+  // Before cutover: 2026-03-11T03:44Z is still 2026-03-10 in America/New_York.
+  await expect(
+    asOwner.mutation(api.expenses.createExpense, {
+      name: "Too early",
+      notes: "",
+      amountCents: 500n,
+      localDate: "2026-03-11",
+    }),
+  ).rejects.toThrow("Expense date cannot be in the future");
+
+  // At cutover: effective zone switches to UTC, where it is already 2026-03-11.
+  vi.setSystemTime(cutover);
+
+  await expect(
+    asOwner.mutation(api.expenses.createExpense, {
+      name: "After cutover",
+      notes: "",
+      amountCents: 500n,
+      localDate: "2026-03-11",
+    }),
+  ).resolves.toEqual({ success: true });
+
+  await expect(
+    asOwner.mutation(api.expenses.createExpense, {
+      name: "Still future in UTC",
+      notes: "",
+      amountCents: 500n,
+      localDate: "2026-03-12",
+    }),
+  ).rejects.toThrow("Expense date cannot be in the future");
 });

@@ -252,3 +252,136 @@ test("blocks direct edits and deletes of goal purchase entries in savings", asyn
     asOwner.mutation(api.savings.deleteEntry, { entryId: purchase.savingsEntryId }),
   ).rejects.toThrow("Goal purchases must be managed from the Goals page");
 });
+
+test("preserves savings validation precedence, rejects invalid calendar dates, and honors time-zone cutovers", async () => {
+  vi.useFakeTimers();
+  const cutover = Date.UTC(2026, 2, 11, 3, 45);
+  vi.setSystemTime(cutover - 60_000);
+
+  const t = convexTest(schema, modules);
+  const { primary } = await seedHouseholds(t);
+  await t.run(async (ctx) => {
+    await ctx.db.patch("households", primary.householdId, {
+      timeZone: "America/New_York",
+      pendingTimeZone: "UTC",
+      pendingTimeZoneEffectiveAt: cutover,
+    });
+  });
+  const asOwner = t.withIdentity(testIdentity("owner"));
+
+  // Precedence: label -> amount -> calendar date -> future date.
+  await expect(
+    asOwner.mutation(api.savings.addEntry, {
+      kind: "deposit",
+      label: "   ",
+      amountCents: 0n,
+      localDate: "2026-02-30",
+    }),
+  ).rejects.toThrow("Label is required");
+
+  await expect(
+    asOwner.mutation(api.savings.addEntry, {
+      kind: "deposit",
+      label: "Bonus",
+      amountCents: 0n,
+      localDate: "2026-02-30",
+    }),
+  ).rejects.toThrow("Amount must be greater than zero");
+
+  await expect(
+    asOwner.mutation(api.savings.addEntry, {
+      kind: "deposit",
+      label: "Bonus",
+      amountCents: 1_000n,
+      localDate: "2026-02-30",
+    }),
+  ).rejects.toThrow("Local date is invalid");
+
+  await expect(
+    asOwner.mutation(api.savings.addEntry, {
+      kind: "deposit",
+      label: "Bonus",
+      amountCents: 1_000n,
+      localDate: "2026-3-10",
+    }),
+  ).rejects.toThrow("Local date must use YYYY-MM-DD format");
+
+  // Before cutover: effective zone is America/New_York (still 2026-03-10).
+  await expect(
+    asOwner.mutation(api.savings.addEntry, {
+      kind: "deposit",
+      label: "Bonus",
+      amountCents: 1_000n,
+      localDate: "2026-03-11",
+    }),
+  ).rejects.toThrow("Savings entry date cannot be in the future");
+
+  const entry = await asOwner.mutation(api.savings.addEntry, {
+    kind: "deposit",
+    label: "Bonus",
+    amountCents: 1_000n,
+    localDate: "2026-03-10",
+  });
+
+  // Same precedence and date validation on updateEntry.
+  await expect(
+    asOwner.mutation(api.savings.updateEntry, {
+      entryId: entry._id,
+      kind: "deposit",
+      label: "",
+      amountCents: 0n,
+      localDate: "2026-02-30",
+    }),
+  ).rejects.toThrow("Label is required");
+
+  await expect(
+    asOwner.mutation(api.savings.updateEntry, {
+      entryId: entry._id,
+      kind: "deposit",
+      label: "Bonus",
+      amountCents: 0n,
+      localDate: "2026-03-11",
+    }),
+  ).rejects.toThrow("Amount must be greater than zero");
+
+  await expect(
+    asOwner.mutation(api.savings.updateEntry, {
+      entryId: entry._id,
+      kind: "deposit",
+      label: "Bonus",
+      amountCents: 1_000n,
+      localDate: "2026-02-29",
+    }),
+  ).rejects.toThrow("Local date is invalid");
+
+  await expect(
+    asOwner.mutation(api.savings.updateEntry, {
+      entryId: entry._id,
+      kind: "deposit",
+      label: "Bonus",
+      amountCents: 1_000n,
+      localDate: "2026-03-11",
+    }),
+  ).rejects.toThrow("Savings entry date cannot be in the future");
+
+  // At cutover: effective zone switches to UTC (now 2026-03-11).
+  vi.setSystemTime(cutover);
+
+  const updated = await asOwner.mutation(api.savings.updateEntry, {
+    entryId: entry._id,
+    kind: "deposit",
+    label: "Bonus",
+    amountCents: 1_000n,
+    localDate: "2026-03-11",
+  });
+  expect(updated.localDate).toBe("2026-03-11");
+
+  await expect(
+    asOwner.mutation(api.savings.addEntry, {
+      kind: "deposit",
+      label: "Tomorrow in UTC",
+      amountCents: 1_000n,
+      localDate: "2026-03-12",
+    }),
+  ).rejects.toThrow("Savings entry date cannot be in the future");
+});

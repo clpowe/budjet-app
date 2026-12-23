@@ -4,6 +4,79 @@ import { getGoalGuidance } from "../../app/utils/goal-guidance";
 describe("getGoalGuidance", () => {
   const todayLocalDate = "2026-08-19";
 
+  it("counts target days across a leap day", () => {
+    expect(
+      getGoalGuidance({
+        remainingCents: 10_000n,
+        targetLocalDate: "2028-03-01",
+        todayLocalDate: "2028-02-27",
+        recentDailyPaceCents: 0n,
+        recoveryAmountCents: 0n,
+        todayOverageAdjustmentCents: 0n,
+      }),
+    ).toEqual({
+      kind: "target",
+      dailyCents: 3_334n,
+      targetLocalDate: "2028-03-01",
+    });
+  });
+
+  it("counts target days across a New York DST boundary", () => {
+    expect(
+      getGoalGuidance({
+        remainingCents: 10_000n,
+        targetLocalDate: "2026-03-10",
+        todayLocalDate: "2026-03-07",
+        recentDailyPaceCents: 0n,
+        recoveryAmountCents: 0n,
+        todayOverageAdjustmentCents: 0n,
+      }),
+    ).toEqual({
+      kind: "target",
+      dailyCents: 3_334n,
+      targetLocalDate: "2026-03-10",
+    });
+  });
+
+  it("requires the full remainder for a target today or already past", () => {
+    for (const targetLocalDate of [todayLocalDate, "2026-08-10"]) {
+      expect(
+        getGoalGuidance({
+          remainingCents: 10_000n,
+          targetLocalDate,
+          todayLocalDate,
+          recentDailyPaceCents: 1_250n,
+          recoveryAmountCents: 0n,
+          todayOverageAdjustmentCents: 0n,
+        }),
+      ).toEqual({
+        kind: "target",
+        dailyCents: 10_000n,
+        targetLocalDate,
+      });
+    }
+  });
+
+  it("falls back to pace when the target date is invalid or empty", () => {
+    for (const targetLocalDate of ["2026-02-30", "not-a-date", ""]) {
+      expect(
+        getGoalGuidance({
+          remainingCents: 10_000n,
+          targetLocalDate,
+          todayLocalDate,
+          recentDailyPaceCents: 1_250n,
+          recoveryAmountCents: 0n,
+          todayOverageAdjustmentCents: 0n,
+        }),
+      ).toEqual({
+        kind: "pace",
+        dailyCents: 1_250n,
+        daysToReady: 8,
+        readyLocalDate: "2026-08-27",
+      });
+    }
+  });
+
   it("calculates the daily amount needed to meet a future target", () => {
     expect(
       getGoalGuidance({

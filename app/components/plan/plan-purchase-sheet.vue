@@ -1,16 +1,10 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import { formatCents } from "../../../shared/utils/money-cents";
+import { formatCents, formatCompactMoney } from "../../../shared/utils/money-cents";
 import UiAppSheet from "../ui/app-sheet.vue";
 import UiBlueprintFrame from "../ui/blueprint-frame.vue";
-import {
-  centsToInputValue,
-  formatCompactMoney,
-  parseDollarInput,
-  usePlanActions,
-  usePlanContext,
-  type GoalDoc,
-} from "../../composables/use-plan";
+import { usePlanActions, usePlanContext, type GoalDoc } from "../../composables/use-plan";
+import { formatAbsoluteCompactInput, parseDollarInput } from "../../utils/money-input";
 
 const props = withDefaults(
   defineProps<{
@@ -34,8 +28,7 @@ const { purchaseGoal, correctPurchase } = usePlanActions();
 
 const amountInput = ref("");
 const localDate = ref("");
-const errorMessage = ref("");
-const isSubmitting = ref(false);
+const { busy: isSubmitting, error: errorMessage, run } = useGuardedAction();
 
 const isCorrectMode = computed(() => props.mode === "correct");
 const sheetEyebrow = computed(() => (isCorrectMode.value ? "CORRECT PURCHASE" : "RECORD PURCHASE"));
@@ -54,7 +47,7 @@ function resetForm() {
     isCorrectMode.value && props.goal.actualCostCents !== undefined
       ? props.goal.actualCostCents
       : props.goal.estimatedCostCents;
-  amountInput.value = centsToInputValue(initialCents);
+  amountInput.value = formatAbsoluteCompactInput(initialCents);
 }
 
 watch(
@@ -95,7 +88,8 @@ const submitLabel = computed(() => {
 });
 
 async function onSubmit() {
-  if (!props.goal || isSubmitting.value) return;
+  const goal = props.goal;
+  if (!goal || isSubmitting.value) return;
   errorMessage.value = "";
 
   const actualAmountCents = parsedAmountCents.value;
@@ -109,29 +103,23 @@ async function onSubmit() {
     return;
   }
 
-  isSubmitting.value = true;
-  try {
+  await run(true, async () => {
     const result = isCorrectMode.value
       ? await correctPurchase({
-          goalId: props.goal._id,
+          goalId: goal._id,
           actualAmountCents,
         })
       : await purchaseGoal({
-          goalId: props.goal._id,
+          goalId: goal._id,
           actualAmountCents,
           localDate: localDate.value,
         });
 
-    if (!result.success) {
-      errorMessage.value = result.error;
-      return;
-    }
+    if (!result.success) return result;
 
     emit("saved");
     emit("update:modelValue", false);
-  } finally {
-    isSubmitting.value = false;
-  }
+  });
 }
 </script>
 

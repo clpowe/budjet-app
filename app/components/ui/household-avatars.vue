@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from "vue";
+import { getMemberDisplayName, getMemberInitial } from "../../utils/member-name";
 
 export interface HouseholdAvatarMember {
   _id?: string;
@@ -23,21 +24,15 @@ const props = withDefaults(
 );
 
 function getDisplayName(member: HouseholdAvatarMember): string {
-  const trimmed = member.name?.trim();
-  if (trimmed) return trimmed;
-  const emailName = member.email?.split("@")[0]?.trim();
-  return emailName || "Member";
+  return getMemberDisplayName(member);
 }
 
 function getFirstName(member: HouseholdAvatarMember): string {
-  const trimmed = member.name?.trim();
-  if (trimmed) return trimmed.split(/\s+/)[0] || trimmed;
-  const emailName = member.email?.split("@")[0]?.trim();
-  return emailName || "Member";
+  return getMemberDisplayName(member, { firstName: true });
 }
 
 function getInitial(member: HouseholdAvatarMember): string {
-  return getDisplayName(member).charAt(0).toUpperCase() || "?";
+  return getMemberInitial(getDisplayName(member));
 }
 
 const visibleMembers = computed(() =>

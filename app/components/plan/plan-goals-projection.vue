@@ -7,9 +7,8 @@ import { tooltip } from "@tanstack/charts/tooltip";
 import { Chart } from "@tanstack/charts/vue";
 import { computed } from "vue";
 import { addLocalDays, formatLocalDate } from "../../../shared/utils/local-date";
-import { formatCents } from "../../../shared/utils/money-cents";
+import { formatCents, formatCompactMoney } from "../../../shared/utils/money-cents";
 import {
-  formatCompactMoney,
   formatRankTag,
   timestampToLocalDate,
   type ActiveGoal,

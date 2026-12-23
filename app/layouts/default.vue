@@ -3,7 +3,7 @@ import AppNav from "../components/ui/app-nav.vue";
 import AlertBanner from "../components/ui/alert-banner.vue";
 
 const client = useConvexClient();
-const connected = useState("connected", () => false);
+const connected = useConnected(() => false);
 const online = useOnline();
 
 function refresh() {

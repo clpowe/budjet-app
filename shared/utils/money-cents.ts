@@ -43,20 +43,6 @@ export function parseMoneyToCents(
   return assertInt64Cents(cents);
 }
 
-export function legacyDollarsToCents(value: number): Cents {
-  if (!Number.isFinite(value)) {
-    throw new Error("Legacy dollar amount must be finite");
-  }
-
-  const roundedCents = Math.round(value * 100);
-
-  if (!Number.isSafeInteger(roundedCents)) {
-    throw new RangeError("Legacy dollar amount is outside the exact cent range");
-  }
-
-  return assertInt64Cents(BigInt(roundedCents));
-}
-
 export function formatCents(cents: Cents): string {
   assertInt64Cents(cents);
 
@@ -69,6 +55,11 @@ export function formatCents(cents: Cents): string {
   }).format(wholeDollars);
 
   return `${isNegative ? "-" : ""}$${formattedDollars}.${fractionalCents}`;
+}
+
+export function formatCompactMoney(cents: Cents): string {
+  const formatted = formatCents(cents);
+  return formatted.endsWith(".00") ? formatted.slice(0, -3) : formatted;
 }
 
 export function assertPositiveCents(value: Cents, label: string): void {

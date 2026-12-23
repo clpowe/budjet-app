@@ -6,16 +6,10 @@ import {
   type MutationCtx,
   type QueryCtx,
 } from "./_generated/server";
-import { getEffectiveTimeZone } from "./households";
 import { getHouseholdId } from "./lib/helpers";
 import { requireHouseholdDoc, requireHouseholdMember } from "./lib/household_access";
-import {
-  addLocalDays,
-  getLocalDateKey,
-  getLocalDayBounds,
-  getNextLocalDate,
-  getNextMonthStart,
-} from "../shared/utils/local-date.ts";
+import { assertNotFutureLocalDate } from "./lib/local_date_validation";
+import { addLocalDays, getNextMonthStart } from "../shared/utils/local-date.ts";
 import { assertPositiveCents } from "../shared/utils/money-cents";
 import schema from "./schema";
 import type { Doc, Id } from "./_generated/dataModel";
@@ -35,13 +29,7 @@ function validateExpenseLocalDate(
   localDate: string,
   now: number,
 ): void {
-  const timeZone = getEffectiveTimeZone(household, now);
-  // Validation only: throws on malformed YYYY-MM-DD or invalid time zone.
-  getLocalDayBounds(localDate, timeZone);
-
-  if (localDate > getLocalDateKey(now, timeZone)) {
-    throw new Error("Expense date cannot be in the future");
-  }
+  assertNotFutureLocalDate(household, localDate, now, "Expense date cannot be in the future");
 }
 
 async function readExpensesByLocalDate(
@@ -76,22 +64,6 @@ async function getAuthorizedExpense(ctx: MutationCtx, expenseId: Id<"expenses">)
 
   return { expense, household, user };
 }
-
-export const listDailyExpenses = query({
-  args: { asOfTimestamp: v.number() },
-  returns: v.array(expenseDoc),
-  handler: async (ctx, { asOfTimestamp }) => {
-    const { household } = await requireHouseholdMember(ctx);
-    const timeZone = getEffectiveTimeZone(household, asOfTimestamp);
-    const localDate = getLocalDateKey(asOfTimestamp, timeZone);
-    return await readExpensesByLocalDate(
-      ctx,
-      household._id,
-      localDate,
-      getNextLocalDate(localDate, timeZone),
-    );
-  },
-});
 
 export const listMyExpenses = query({
   args: {
@@ -170,27 +142,6 @@ export const updateExpense = mutation({
       localDate: fields.localDate ?? expense.localDate,
     });
 
-    return { success: true as const };
-  },
-});
-
-export const deleteExpense = mutation({
-  args: {
-    expenseId: v.id("expenses"),
-  },
-  returns: expenseWriteResultValidator,
-  handler: async (ctx, args) => {
-    const { expense } = await getAuthorizedExpense(ctx, args.expenseId);
-
-    if (expense.removedAt !== undefined) {
-      throw new Error("Expense already removed");
-    }
-
-    if (expense.deletionJob) {
-      await ctx.scheduler.cancel(expense.deletionJob);
-    }
-
-    await ctx.db.delete("expenses", args.expenseId);
     return { success: true as const };
   },
 });

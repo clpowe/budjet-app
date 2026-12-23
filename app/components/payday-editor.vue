@@ -1,21 +1,21 @@
 <script setup lang="ts">
 import { api } from "../../convex/_generated/api";
 import type { Preferences, ProjectedPayday } from "../../shared/utils/paydays";
-import { formatCents, parseMoneyToCents } from "../../shared/utils/money-cents";
+import { formatCents } from "../../shared/utils/money-cents";
 import { formatLocalDate, getNextMonthStart, addLocalDays } from "../../shared/utils/local-date";
+import { formatSignedFixedInput, parseCurrencyInput } from "../utils/money-input";
 import UiAppSheet from "./ui/app-sheet.vue";
 
 const props = defineProps<{ settings: Preferences; today: string }>();
 const client = useConvexClient();
-const connected = useState<boolean>("connected");
+const connected = useConnected();
 const sheet = ref<InstanceType<typeof UiAppSheet>>();
 const mode = ref<"settings" | "confirm" | "move">("settings");
 const slot = shallowRef<ProjectedPayday>();
 const date = ref("");
 const amount = ref("");
 const settings = ref({ ...props.settings });
-const busy = ref(false);
-const error = ref("");
+const { busy, error, run } = useGuardedAction();
 
 const eyebrow = computed(() =>
   mode.value === "settings" ? "Schedule" : mode.value === "move" ? "Adjust date" : "Deposit",
@@ -33,8 +33,7 @@ function open(action: typeof mode.value, item?: ProjectedPayday) {
   mode.value = action;
   slot.value = item;
   settings.value = { ...props.settings };
-  amount.value =
-    action === "settings" ? formatCents(props.settings.cushion).replace(/[$,]/g, "") : "";
+  amount.value = action === "settings" ? formatSignedFixedInput(props.settings.cushion) : "";
   date.value = action === "move" && item ? item.date : props.today;
   error.value = "";
   sheet.value?.open();
@@ -52,28 +51,26 @@ const range = computed(() => {
 
 async function save() {
   if (busy.value || !connected.value) return;
-  busy.value = true;
-  error.value = "";
-  try {
-    const readDollars = () => parseMoneyToCents(amount.value.trim().replace(/[$,]/g, ""));
-    if (mode.value === "settings") {
-      await client.mutation(api.bills.preferences, {
-        settings: { ...settings.value, cushion: readDollars() },
-      });
-    } else if (slot.value) {
-      await client.mutation(api.bills.updatePayday, {
-        key: slot.value.key,
-        expected: slot.value.date,
-        date: date.value,
-        amount: mode.value === "confirm" ? readDollars() : undefined,
-      });
-    }
-    sheet.value?.close();
-  } catch {
-    error.value = "Couldn’t save. Check the amount and date, or reopen this payday if it changed.";
-  } finally {
-    busy.value = false;
-  }
+  await run(
+    true,
+    async () => {
+      const readDollars = () => parseCurrencyInput(amount.value, { allowNegative: false });
+      if (mode.value === "settings") {
+        await client.mutation(api.bills.preferences, {
+          settings: { ...settings.value, cushion: readDollars() },
+        });
+      } else if (slot.value) {
+        await client.mutation(api.bills.updatePayday, {
+          key: slot.value.key,
+          expected: slot.value.date,
+          date: date.value,
+          amount: mode.value === "confirm" ? readDollars() : undefined,
+        });
+      }
+      sheet.value?.close();
+    },
+    "Couldn’t save. Check the amount and date, or reopen this payday if it changed.",
+  );
 }
 </script>
 

@@ -1,15 +1,20 @@
 <script setup lang="ts">
 import { api } from "../../convex/_generated/api";
 import type { Doc } from "../../convex/_generated/dataModel";
-import { formatCents, parseMoneyToCents } from "../../shared/utils/money-cents";
+import { formatCents } from "../../shared/utils/money-cents";
 import { frequencies, type Frequency } from "../../shared/utils/bills";
-import { readAmount } from "../utils/read-amount";
+import {
+  formatAbsoluteFixedInput,
+  formatSignedFixedInput,
+  parseCurrencyInput,
+  readAmount,
+} from "../utils/money-input";
 import UiAppSheet from "./ui/app-sheet.vue";
 import UiSegmentedSwitcher from "./ui/segmented-switcher.vue";
 
 const props = defineProps<{ today: string; defaultDate: string; balance: bigint }>();
 const client = useConvexClient();
-const connected = useState<boolean>("connected");
+const connected = useConnected();
 const sheet = ref<InstanceType<typeof UiAppSheet>>();
 const mode = ref<"save" | "confirm" | "correct">("save");
 const current = shallowRef<Doc<"billPlans">>();
@@ -26,9 +31,7 @@ const incoming = ref(false),
   posted = ref(false),
   payday = ref(false);
 type Operation = "save" | "skip" | "cancel";
-const pending = ref<Operation>();
-const busy = computed(() => !!pending.value);
-const error = ref("");
+const { pending, busy, error, run } = useGuardedAction<Operation>();
 const removing = ref(false);
 
 const directionOptions = [
@@ -75,9 +78,9 @@ function open(action: typeof mode.value, row?: Doc<"billPlans">) {
   incoming.value = !!row && row.amount > 0n;
   amount.value =
     action === "correct"
-      ? formatCents(props.balance).replace(/[$,]/g, "")
+      ? formatSignedFixedInput(props.balance)
       : row
-        ? formatCents(row.amount).replace(/[-$,]/g, "")
+        ? formatAbsoluteFixedInput(row.amount)
         : "";
   notes.value = row?.notes ?? "";
   date.value = action === "save" ? (row?.date ?? props.defaultDate) : props.today;
@@ -97,69 +100,66 @@ async function submit(operation: Operation) {
   if (busy.value || !connected.value) return;
   const row = current.value;
   const reference = row ? { id: row._id, revision: row.revision } : undefined;
-  pending.value = operation;
-  error.value = "";
-  try {
-    if (operation !== "save" && reference) {
-      await client.mutation(api.bills.change, { action: { type: operation, ref: reference } });
-    } else if (mode.value === "correct") {
-      const balance = parseMoneyToCents(amount.value.trim().replace(/[$,]/g, ""), {
-        allowNegative: true,
-      });
-      if (balance === previous.value) {
-        error.value = "The balance is already correct.";
-        return;
-      }
-      await client.mutation(api.bills.change, {
-        action: { type: "correct", balance, previous: previous.value },
-      });
-    } else {
-      const cents = readAmount(amount.value);
-      if (!cents) {
-        error.value = "Enter an amount greater than zero.";
-        return;
-      }
-      if (mode.value === "confirm" && reference) {
-        await client.mutation(api.bills.change, {
-          action: { type: "confirm", ref: reference, amount: cents, date: date.value },
+  await run(
+    operation,
+    async () => {
+      if (operation !== "save" && reference) {
+        await client.mutation(api.bills.change, { action: { type: operation, ref: reference } });
+      } else if (mode.value === "correct") {
+        const balance = parseCurrencyInput(amount.value, { allowNegative: true });
+        if (balance === previous.value) {
+          error.value = "The balance is already correct.";
+          return;
+        }
+        await client.mutation(api.bills.correctBalance, {
+          balance,
+          previous: previous.value,
         });
       } else {
-        if (frequency.value === "Twice monthly") {
-          const first =
-            row?.frequency === frequency.value && row.date === date.value
-              ? row.anchor
-              : Number(date.value.slice(-2));
-          if (first > 27 || secondDay.value <= first) {
-            error.value = "Choose the earlier date first (day 1–27), then a later second day.";
-            return;
-          }
+        const cents = readAmount(amount.value);
+        if (!cents) {
+          error.value = "Enter an amount greater than zero.";
+          return;
         }
-        await client.mutation(api.bills.change, {
-          action: {
-            type: "save",
-            ref: reference,
-            posted: posted.value,
-            plan: {
-              name: name.value,
-              amount: incoming.value ? cents : -cents,
-              notes: notes.value,
-              date: date.value,
-              frequency: frequency.value,
-              payday: incoming.value && payday.value && !reimbursement.value,
-              period: !incoming.value && !date.value ? period.value : undefined,
-              reimbursement: incoming.value ? reimbursement.value : undefined,
-              secondDay: frequency.value === "Twice monthly" ? secondDay.value : undefined,
+        if (mode.value === "confirm" && reference) {
+          await client.mutation(api.bills.change, {
+            action: { type: "confirm", ref: reference, amount: cents, date: date.value },
+          });
+        } else {
+          if (frequency.value === "Twice monthly") {
+            const first =
+              row?.frequency === frequency.value && row.date === date.value
+                ? row.anchor
+                : Number(date.value.slice(-2));
+            if (first > 27 || secondDay.value <= first) {
+              error.value = "Choose the earlier date first (day 1–27), then a later second day.";
+              return;
+            }
+          }
+          await client.mutation(api.bills.change, {
+            action: {
+              type: "save",
+              ref: reference,
+              posted: posted.value,
+              plan: {
+                name: name.value,
+                amount: incoming.value ? cents : -cents,
+                notes: notes.value,
+                date: date.value,
+                frequency: frequency.value,
+                payday: incoming.value && payday.value && !reimbursement.value,
+                period: !incoming.value && !date.value ? period.value : undefined,
+                reimbursement: incoming.value ? reimbursement.value : undefined,
+                secondDay: frequency.value === "Twice monthly" ? secondDay.value : undefined,
+              },
             },
-          },
-        });
+          });
+        }
       }
-    }
-    sheet.value?.close();
-  } catch {
-    error.value = "Couldn’t save. Check the amount and date or reopen the entry if it changed.";
-  } finally {
-    pending.value = undefined;
-  }
+      sheet.value?.close();
+    },
+    "Couldn’t save. Check the amount and date or reopen the entry if it changed.",
+  );
 }
 </script>
 

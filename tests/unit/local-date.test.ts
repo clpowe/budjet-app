@@ -5,7 +5,6 @@ import {
   countLocalDays,
   getLocalDateKey,
   getLocalDayBounds,
-  getNextLocalDate,
   getNextMonthStart,
 } from "../../shared/utils/local-date";
 
@@ -35,20 +34,6 @@ describe("getLocalDayBounds", () => {
   });
 });
 
-describe("getNextLocalDate", () => {
-  it("advances across DST and month and year ends", () => {
-    expect(getNextLocalDate("2026-03-08", timeZone)).toBe("2026-03-09");
-    expect(getNextLocalDate("2026-11-01", timeZone)).toBe("2026-11-02");
-    expect(getNextLocalDate("2026-01-31", timeZone)).toBe("2026-02-01");
-    expect(getNextLocalDate("2026-12-31", timeZone)).toBe("2027-01-01");
-  });
-
-  it("rejects malformed and impossible dates", () => {
-    expect(() => getNextLocalDate("2026-3-8", timeZone)).toThrow("YYYY-MM-DD");
-    expect(() => getNextLocalDate("2026-02-30", timeZone)).toThrow("invalid");
-  });
-});
-
 describe("getNextMonthStart", () => {
   it("returns the first day of the following month", () => {
     expect(getNextMonthStart("2026-01-31")).toBe("2026-02-01");
@@ -66,6 +51,28 @@ describe("countLocalDays", () => {
   it("is zero when the range is empty or reversed", () => {
     expect(countLocalDays("2026-03-10", "2026-03-10")).toBe(0);
     expect(countLocalDays("2026-03-11", "2026-03-10")).toBe(0);
+  });
+
+  it("counts across leap days and not across non-leap February ends", () => {
+    expect(countLocalDays("2028-02-27", "2028-03-01")).toBe(3);
+    expect(countLocalDays("2028-02-28", "2028-02-29")).toBe(1);
+    expect(countLocalDays("2027-02-28", "2027-03-01")).toBe(1);
+    expect(countLocalDays("2028-02-29", "2029-02-28")).toBe(365);
+  });
+
+  it("counts calendar days across New York DST boundaries without 23 or 25 hour drift", () => {
+    expect(countLocalDays("2026-03-07", "2026-03-09")).toBe(2);
+    expect(countLocalDays("2026-11-01", "2026-11-02")).toBe(1);
+    expect(countLocalDays("2026-03-01", "2026-04-01")).toBe(31);
+  });
+
+  it("rejects invalid or empty dates", () => {
+    expect(() => countLocalDays("", "2026-03-10")).toThrow("Local date must use YYYY-MM-DD format");
+    expect(() => countLocalDays("2026-03-10", "")).toThrow("Local date must use YYYY-MM-DD format");
+    expect(() => countLocalDays("2026-02-30", "2026-03-10")).toThrow("Local date is invalid");
+    expect(() => countLocalDays("2026-03-10", "not-a-date")).toThrow(
+      "Local date must use YYYY-MM-DD format",
+    );
   });
 });
 

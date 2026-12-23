@@ -18,7 +18,14 @@ const state = vi.hoisted(() => ({
       timeZone: "America/New_York",
     },
   },
-  members: { value: [] },
+  members: {
+    value: [] as Array<{
+      _id: string;
+      name?: string;
+      email: string;
+      role: "owner" | "member";
+    }>,
+  },
   effectiveTimeZone: { value: "America/New_York" },
   updateTimeZone: vi.fn(),
   user: {
@@ -58,6 +65,7 @@ function mountPage() {
 
 describe("Household timezone settings", () => {
   beforeEach(() => {
+    state.members.value = [];
     state.household.value = {
       _id: "household-1",
       inviteCode: "ABC123",
@@ -101,5 +109,27 @@ describe("Household timezone settings", () => {
 
     expect(wrapper.find('[data-test="time-zone-select"]').exists()).toBe(false);
     expect(wrapper.text()).toContain("Only the household owner can change the budget timezone.");
+  });
+
+  it("renders sorted member names, fallback emails, initials, and avatar labels", () => {
+    state.members.value = [
+      { _id: "u3", name: "", email: "", role: "member" },
+      { _id: "u2", name: "   ", email: "zoe@example.com", role: "member" },
+      { _id: "u1", name: "  Alice   Smith ", email: "alice@example.com", role: "owner" },
+    ];
+
+    const wrapper = mountPage();
+    const rows = wrapper.findAll(".member-row");
+    expect(rows).toHaveLength(3);
+    expect(rows[0]!.get(".member-row__name").text()).toContain("Alice   Smith");
+    expect(rows[0]!.get(".member-avatar").text()).toBe("A");
+    expect(rows[1]!.get(".member-row__name").text()).toBe("");
+    expect(rows[1]!.get(".member-avatar").text()).toBe("?");
+    expect(rows[2]!.get(".member-row__name").text()).toBe("zoe@example.com");
+    expect(rows[2]!.get(".member-avatar").text()).toBe("Z");
+
+    expect(wrapper.get(".household-avatars").attributes("aria-label")).toBe(
+      "Household members: Alice   Smith & Member & zoe",
+    );
   });
 });

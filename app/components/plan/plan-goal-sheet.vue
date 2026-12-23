@@ -3,14 +3,13 @@ import { computed, ref, watch } from "vue";
 import { getLocalDayBounds } from "../../../shared/utils/local-date";
 import UiAppSheet from "../ui/app-sheet.vue";
 import {
-  centsToInputValue,
-  parseDollarInput,
   timestampToLocalDate,
   usePlanActions,
   usePlanContext,
   type GoalDoc,
   type GoalPriority,
 } from "../../composables/use-plan";
+import { formatAbsoluteCompactInput, parseDollarInput } from "../../utils/money-input";
 
 const props = withDefaults(
   defineProps<{
@@ -38,8 +37,7 @@ const targetDate = ref("");
 const priority = ref<GoalPriority>("medium");
 const notes = ref("");
 const startSavingNow = ref(true);
-const errorMessage = ref("");
-const isSubmitting = ref(false);
+const { busy: isSubmitting, error: errorMessage, run } = useGuardedAction();
 
 const isEditing = computed(() => Boolean(props.goal));
 const sheetTitle = computed(() => (isEditing.value ? "Edit plan" : "New plan"));
@@ -56,7 +54,7 @@ function resetForm() {
   const existing = props.goal;
   if (existing) {
     name.value = existing.name;
-    costInput.value = centsToInputValue(existing.estimatedCostCents);
+    costInput.value = formatAbsoluteCompactInput(existing.estimatedCostCents);
     targetDate.value =
       existing.targetDate !== undefined
         ? timestampToLocalDate(existing.targetDate, effectiveTimeZone.value)
@@ -112,9 +110,7 @@ async function onSubmit() {
     }
   }
 
-  isSubmitting.value = true;
-
-  try {
+  await run(true, async () => {
     if (props.goal) {
       const result = await updateGoal({
         goalId: props.goal._id,
@@ -125,10 +121,7 @@ async function onSubmit() {
         notes: notes.value.trim(),
       });
 
-      if (!result.success) {
-        errorMessage.value = result.error;
-        return;
-      }
+      if (!result.success) return result;
 
       emit("saved", result.data._id);
       emit("update:modelValue", false);
@@ -143,10 +136,7 @@ async function onSubmit() {
       notes: notes.value.trim(),
     });
 
-    if (!createResult.success) {
-      errorMessage.value = createResult.error;
-      return;
-    }
+    if (!createResult.success) return createResult;
 
     if (startSavingNow.value) {
       const statusResult = await changeGoalStatus({
@@ -156,16 +146,13 @@ async function onSubmit() {
 
       if (!statusResult.success) {
         emit("saved", createResult.data._id);
-        errorMessage.value = `Saved as an idea: ${statusResult.error}`;
-        return;
+        return { success: false, error: `Saved as an idea: ${statusResult.error}` };
       }
     }
 
     emit("saved", createResult.data._id);
     emit("update:modelValue", false);
-  } finally {
-    isSubmitting.value = false;
-  }
+  });
 }
 </script>
 

@@ -2,7 +2,7 @@
 import { computed, ref, watch } from "vue";
 import { VueDraggable } from "vue-draggable-plus";
 import type { Id } from "../../../convex/_generated/dataModel";
-import { formatCents } from "../../../shared/utils/money-cents";
+import { formatCents, formatCompactMoney } from "../../../shared/utils/money-cents";
 import UiAlertBanner from "../ui/alert-banner.vue";
 import UiAllowanceRuler from "../ui/allowance-ruler.vue";
 import UiBlueprintFrame from "../ui/blueprint-frame.vue";
@@ -10,7 +10,6 @@ import UiStatusBadge from "../ui/status-badge.vue";
 import PlanGoalsProjection from "./plan-goals-projection.vue";
 import {
   computeFundingPercent,
-  formatCompactMoney,
   formatMediumLocalDate,
   formatPriorityUpper,
   formatRankTag,
@@ -45,9 +44,8 @@ const { reorderGoals, changeGoalStatus, undoPurchase } = usePlanActions();
 const localActive = ref<ActiveGoal[]>([]);
 const dragSnapshot = ref<ActiveGoal[] | null>(null);
 const isDragging = ref(false);
-const isReordering = ref(false);
-const busyGoalId = ref<string | null>(null);
-const actionError = ref("");
+const { busy: isReordering, error: actionError, run: runReorder } = useGuardedAction();
+const { pending: busyGoalId, run: runGoalAction } = useGuardedAction<Id<"goals">>(actionError);
 
 watch(
   () => props.goals.active,
@@ -149,23 +147,21 @@ function hasSameOrder(first: readonly ActiveGoal[], second: readonly ActiveGoal[
 
 async function commitOrder(previousItems: ActiveGoal[], nextItems: ActiveGoal[]) {
   if (hasSameOrder(previousItems, nextItems)) return;
-  actionError.value = "";
-  isReordering.value = true;
-
-  const result = await reorderGoals({
-    expectedGoalIds: previousItems.map((item) => item._id),
-    goalIds: nextItems.map((item) => item._id),
+  await runReorder(true, async () => {
+    const result = await reorderGoals({
+      expectedGoalIds: previousItems.map((item) => item._id),
+      goalIds: nextItems.map((item) => item._id),
+    });
+    if (!result.success || !result.data.success) {
+      localActive.value = [...props.goals.active];
+      return result.success
+        ? {
+            success: false,
+            error: "Another household member updated the queue. Showing the latest order.",
+          }
+        : result;
+    }
   });
-
-  isReordering.value = false;
-
-  if (!result.success) {
-    actionError.value = result.error;
-    localActive.value = [...props.goals.active];
-  } else if (!result.data.success) {
-    actionError.value = "Another household member updated the queue. Showing the latest order.";
-    localActive.value = [...props.goals.active];
-  }
 }
 
 function onDragStart() {
@@ -203,24 +199,12 @@ async function moveGoal(goalId: Id<"goals">, direction: -1 | 1) {
 
 async function startSaving(goalId: Id<"goals">) {
   if (busyGoalId.value) return;
-  actionError.value = "";
-  busyGoalId.value = goalId;
-  const result = await changeGoalStatus({ goalId, status: "saving" });
-  busyGoalId.value = null;
-  if (!result.success) {
-    actionError.value = result.error;
-  }
+  await runGoalAction(goalId, () => changeGoalStatus({ goalId, status: "saving" }));
 }
 
 async function handleUndoPurchase(goalId: Id<"goals">) {
   if (busyGoalId.value) return;
-  actionError.value = "";
-  busyGoalId.value = goalId;
-  const result = await undoPurchase({ goalId });
-  busyGoalId.value = null;
-  if (!result.success) {
-    actionError.value = result.error;
-  }
+  await runGoalAction(goalId, () => undoPurchase({ goalId }));
 }
 </script>
 

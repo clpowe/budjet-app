@@ -13,19 +13,20 @@ import PaceChart from "./spending/pace-chart.vue";
 import WeekChart from "./spending/week-chart.vue";
 import MonthsChart from "./spending/months-chart.vue";
 import { dailyBudgetOn } from "../utils/spending-charts";
+import { getMemberFirstName } from "../utils/member-name";
 import {
   formatLocalDate,
   getNextMonthStart,
   addLocalDays,
   LOCAL_DATE_PATTERN,
 } from "../../shared/utils/local-date";
-import { formatCents } from "../../shared/utils/money-cents";
+import { formatCents, formatCompactMoney } from "../../shared/utils/money-cents";
 
 const props = defineProps<{ history?: boolean }>();
 
 const { household, members, effectiveTimeZone } = useHousehold();
 const client = useConvexClient();
-const connected = useState<boolean>("connected");
+const connected = useConnected();
 const today = useHouseholdToday(effectiveTimeZone);
 const selected = ref("");
 
@@ -89,11 +90,6 @@ function limit(targetDate: string) {
 const currentLimit = computed(() => limit(day.value));
 const spent = computed(() => totals.value.sums[day.value] ?? 0n);
 
-function formatCompactMoney(cents: bigint): string {
-  const formatted = formatCents(cents);
-  return formatted.endsWith(".00") ? formatted.slice(0, -3) : formatted;
-}
-
 const compactDollars = new Intl.NumberFormat("en-US", {
   style: "currency",
   currency: "USD",
@@ -109,9 +105,7 @@ const calendarDays = computed(() =>
     const fullDate = formatLocalDate(cellDate, { dateStyle: "long" });
     const amountText = formatCents(cents);
     const shortAmount =
-      cents >= 100_000n
-        ? compactDollars.format(Number(cents) / 100)
-        : amountText.replace(/\.00$/, "");
+      cents >= 100_000n ? compactDollars.format(Number(cents) / 100) : formatCompactMoney(cents);
     return {
       date: cellDate,
       over,
@@ -186,9 +180,7 @@ function timeParts(entry: Doc<"expenses">) {
 function memberLabel(entry: Doc<"expenses">) {
   const person = members.value?.find((m) => m._id === entry.enteredBy);
   if (!person) return "";
-  const fullName = person.name?.trim();
-  if (fullName) return fullName.split(/\s+/)[0] || fullName;
-  return person.email || "";
+  return getMemberFirstName(person.name) || person.email || "";
 }
 
 const sheet = ref<InstanceType<typeof AppSheet>>();
@@ -196,8 +188,7 @@ const current = shallowRef<Doc<"expenses">>();
 const amount = ref("");
 const name = ref("");
 const date = ref("");
-const busy = ref(false);
-const failure = ref("");
+const { busy, error: failure, run } = useGuardedAction();
 const savedDate = ref("");
 
 const removed = computed(
@@ -259,7 +250,7 @@ const draftPreview = computed(() => {
 function open(entry?: Doc<"expenses">) {
   savedDate.value = "";
   current.value = entry;
-  amount.value = entry ? formatCents(entry.amountCents).replace(/[$,]/g, "") : "";
+  amount.value = entry ? formatSignedFixedInput(entry.amountCents) : "";
   name.value = entry?.name ?? "";
   date.value = entry?.localDate ?? day.value;
   failure.value = "";
@@ -268,63 +259,62 @@ function open(entry?: Doc<"expenses">) {
 
 async function write(action: "save" | "remove" | "undo" | "discard", entry = current.value) {
   if (!connected.value || busy.value) return;
-  busy.value = true;
-  failure.value = "";
-  try {
-    if (action === "discard" && entry?.removedAt !== undefined) {
-      await client.mutation(api.expenses.discardRemoved, {
-        expenseId: entry._id,
-        removedAt: entry.removedAt,
-      });
-    } else if ((action === "remove" || action === "undo") && entry) {
-      await client.mutation(api.expenses.toggleRemoval, {
-        expenseId: entry._id,
-        undo: action === "undo",
-      });
-    } else if (action === "save") {
-      const amountCents = readAmount(amount.value);
-      if (!amountCents) {
-        failure.value = "Enter an amount greater than zero with up to two decimal places.";
-        return;
-      }
-      const fields = {
-        amountCents,
-        name: name.value.trim(),
-        localDate: date.value,
-        notes: entry?.notes ?? "",
-      };
-      if (entry)
-        await client.mutation(api.expenses.updateExpense, { ...fields, expenseId: entry._id });
-      else await client.mutation(api.expenses.createExpense, fields);
-      if (props.history) selected.value = fields.localDate;
-      else if (fields.localDate < today.value) savedDate.value = fields.localDate;
-    }
-    sheet.value?.close();
-    if (action !== "save" && entry) {
-      busy.value = false;
-      await nextTick();
-      if (action === "remove") {
-        const banner = undoBanners.get(entry._id);
-        if (banner) {
-          banner.focusAction();
-        } else {
-          focusAddButton();
+  const failureMessage =
+    action === "undo"
+      ? "Couldn’t restore this expense."
+      : action === "discard"
+        ? "Couldn’t delete permanently. Check the expense and try again."
+        : "Couldn’t save changes. Check the date and try again.";
+  const saved = await run(
+    true,
+    async () => {
+      if (action === "discard" && entry?.removedAt !== undefined) {
+        await client.mutation(api.expenses.discardRemoved, {
+          expenseId: entry._id,
+          removedAt: entry.removedAt,
+        });
+      } else if ((action === "remove" || action === "undo") && entry) {
+        await client.mutation(api.expenses.toggleRemoval, {
+          expenseId: entry._id,
+          undo: action === "undo",
+        });
+      } else if (action === "save") {
+        const amountCents = readAmount(amount.value);
+        if (!amountCents) {
+          failure.value = "Enter an amount greater than zero with up to two decimal places.";
+          return;
         }
-      } else {
-        const target = document.getElementById(`expense-${entry._id}`);
-        if (target) target.focus();
-        else focusAddButton();
+        const fields = {
+          amountCents,
+          name: name.value.trim(),
+          localDate: date.value,
+          notes: entry?.notes ?? "",
+        };
+        if (entry)
+          await client.mutation(api.expenses.updateExpense, { ...fields, expenseId: entry._id });
+        else await client.mutation(api.expenses.createExpense, fields);
+        if (props.history) selected.value = fields.localDate;
+        else if (fields.localDate < today.value) savedDate.value = fields.localDate;
       }
+      sheet.value?.close();
+    },
+    failureMessage,
+  );
+
+  if (saved && action !== "save" && entry) {
+    await nextTick();
+    if (action === "remove") {
+      const banner = undoBanners.get(entry._id);
+      if (banner) {
+        banner.focusAction();
+      } else {
+        focusAddButton();
+      }
+    } else {
+      const target = document.getElementById(`expense-${entry._id}`);
+      if (target) target.focus();
+      else focusAddButton();
     }
-  } catch {
-    failure.value =
-      action === "undo"
-        ? "Couldn’t restore this expense."
-        : action === "discard"
-          ? "Couldn’t delete permanently. Check the expense and try again."
-          : "Couldn’t save changes. Check the date and try again.";
-  } finally {
-    busy.value = false;
   }
 }
 </script>

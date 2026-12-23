@@ -2,18 +2,28 @@ import { v } from "convex/values";
 import { mutation, query, type QueryCtx, type MutationCtx } from "./_generated/server";
 import type { Doc } from "./_generated/dataModel";
 import { requireHouseholdMember, requireHouseholdDoc } from "./lib/household_access";
+import { assertNotFutureLocalDate } from "./lib/local_date_validation";
 import { defaultPaydays, paydayDate } from "../shared/utils/paydays";
-import {
-  activityFields,
-  transactionFields,
-  paydayFields,
-  paydaySettings,
-  planFields,
-  scheduledFields,
-} from "./lib/bill_fields";
-import { getEffectiveTimeZone } from "./households";
+import { transactionFields, paydayFields, paydaySettings, planFields } from "./lib/bill_fields";
+import schema from "./schema";
+import { getEffectiveTimeZone } from "../shared/utils/household-time-zone";
 import { getLocalDateKey, addLocalDays } from "../shared/utils/local-date";
 import { nextBill, type BillPlan, type Schedule } from "../shared/utils/bills";
+
+const MAX_BILL_NAME_LENGTH = 100;
+const MAX_BILL_NOTES_LENGTH = 500;
+const MAX_BILL_PLANS = 500;
+const MAX_PENDING_ENTRIES = 500;
+const MAX_PAYDAYS = 2400;
+
+const planValidator = schema.tables.billPlans.validator.extend({
+  _id: v.id("billPlans"),
+  _creationTime: v.number(),
+});
+const activityValidator = schema.tables.billActivity.validator.extend({
+  _id: v.id("billActivity"),
+  _creationTime: v.number(),
+});
 
 async function accountFor(ctx: QueryCtx) {
   const { household } = await requireHouseholdMember(ctx);
@@ -23,20 +33,33 @@ async function accountFor(ctx: QueryCtx) {
     .unique();
   return { account, household };
 }
-function localToday(household: Doc<"households">) {
-  const now = Date.now();
+function localToday(household: Doc<"households">, now = Date.now()) {
   return getLocalDateKey(now, getEffectiveTimeZone(household, now));
 }
 function checkDate(date: string) {
   if (!/^20\d\d-\d\d-\d\d$/.test(date) || addLocalDays(date, 0) !== date)
     throw Error("Invalid date");
 }
+function checkPostingDate(
+  household: Doc<"households">,
+  date: string,
+  now: number,
+  futureErrorMessage: string,
+) {
+  checkDate(date);
+  assertNotFutureLocalDate(household, date, now, futureErrorMessage);
+}
+function validBillText(name: string, notes: string) {
+  return (
+    name.trim().length > 0 &&
+    name.length <= MAX_BILL_NAME_LENGTH &&
+    notes.length <= MAX_BILL_NOTES_LENGTH
+  );
+}
 function schedule(plan: BillPlan, today: string, previous?: Schedule | null): Schedule {
   if (plan.date) checkDate(plan.date);
   if (
-    !plan.name.trim() ||
-    plan.name.length > 100 ||
-    plan.notes.length > 500 ||
+    !validBillText(plan.name, plan.notes) ||
     !plan.amount ||
     (plan.payday && (plan.amount < 0n || !plan.date))
   )
@@ -63,12 +86,11 @@ function schedule(plan: BillPlan, today: string, previous?: Schedule | null): Sc
   };
 }
 const reference = v.object({ id: v.id("billPlans"), revision: v.number() });
-const maxPlans = 500;
 function plansFor(ctx: QueryCtx, household: Doc<"households">) {
   return ctx.db
     .query("billPlans")
     .withIndex("by_household", (q) => q.eq("householdId", household._id))
-    .take(maxPlans);
+    .take(MAX_BILL_PLANS);
 }
 // Older confirmations stored the scheduled payday in the notes, without a key.
 // Never infer a link from user-editable text on new or previously edited rows.
@@ -97,29 +119,15 @@ export const view = query({
           amount: v.int64(),
         }),
       ),
-      plans: v.array(
-        v.object({
-          ...scheduledFields,
-          _id: v.id("billPlans"),
-          householdId: v.id("households"),
-          _creationTime: v.number(),
-        }),
-      ),
-      activity: v.array(
-        v.object({
-          ...activityFields,
-          _id: v.id("billActivity"),
-          householdId: v.id("households"),
-          _creationTime: v.number(),
-        }),
-      ),
+      plans: v.array(planValidator),
+      activity: v.array(activityValidator),
     }),
   ),
   handler: async (ctx, { limit }) => {
     const { household, account } = await accountFor(ctx);
     if (!account) return null;
     const plans = await plansFor(ctx, household);
-    const activity = await ctx.db
+    const posted = await ctx.db
       .query("billActivity")
       .withIndex("by_household_and_date", (q) => q.eq("householdId", household._id))
       .order("desc")
@@ -127,8 +135,8 @@ export const view = query({
     const holds = await ctx.db
       .query("billPending")
       .withIndex("by_household", (q) => q.eq("householdId", household._id))
-      .take(501);
-    if (holds.length > 500) throw Error("Too many pending entries");
+      .take(MAX_PENDING_ENTRIES + 1);
+    if (holds.length > MAX_PENDING_ENTRIES) throw Error("Too many pending entries");
     const pending = holds.map(({ _id: id, name, amount, date }) => ({ id, name, amount, date }));
     // The account already includes pending amounts. Only posted entries affect the running ledger.
     const postedBalance =
@@ -136,13 +144,14 @@ export const view = query({
     const days = await ctx.db
       .query("billPaydays")
       .withIndex("by_household_and_key", (q) => q.eq("householdId", household._id))
-      .take(2401);
-    if (days.length > 2400) throw Error("Too many paydays");
-    for (const item of activity) {
+      .take(MAX_PAYDAYS + 1);
+    if (days.length > MAX_PAYDAYS) throw Error("Too many paydays");
+    const activity = posted.map((item) => {
       const date = legacyPaydayDate(item);
-      if (date)
-        item.paydayKey = days.find((day) => day.date === date && day.amount === item.amount)?.key;
-    }
+      if (!date) return item;
+      const paydayKey = days.find((day) => day.date === date && day.amount === item.amount)?.key;
+      return { ...item, paydayKey };
+    });
     const funding = {
       preferences: account.preferences ?? defaultPaydays,
       since: getLocalDateKey(Math.floor(account._creationTime), household.timeZone),
@@ -168,7 +177,7 @@ export const openAccount = mutation({
   returns: v.null(),
   handler: async (ctx, { balance, bills }) => {
     const { account, household } = await accountFor(ctx);
-    if (account || bills.length > maxPlans) throw Error("Cannot open account");
+    if (account || bills.length > MAX_BILL_PLANS) throw Error("Cannot open account");
     const householdId = household._id;
     const today = localToday(household);
     await ctx.db.insert("billAccounts", { householdId, balance });
@@ -200,12 +209,13 @@ export const openAccount = mutation({
 });
 async function post(
   ctx: MutationCtx,
+  household: Doc<"households">,
   account: Doc<"billAccounts">,
   entry: { name: string; amount: bigint; date: string; notes: string; paydayKey?: string },
-  today: string,
+  now: number,
 ) {
-  checkDate(entry.date);
-  if (!entry.amount || entry.date > today) throw Error("Invalid transaction");
+  checkPostingDate(household, entry.date, now, "Invalid transaction");
+  if (!entry.amount) throw Error("Invalid transaction");
   const balance = account.balance + entry.amount;
   if (BigInt.asIntN(64, balance) !== balance) throw Error("Balance out of range");
   await ctx.db.patch("billAccounts", account._id, { balance });
@@ -216,6 +226,31 @@ async function post(
     included: false,
   });
 }
+export const correctBalance = mutation({
+  args: { previous: v.int64(), balance: v.int64() },
+  returns: v.null(),
+  handler: async (ctx, { previous, balance }) => {
+    const { account, household } = await accountFor(ctx);
+    if (!account) throw Error("Account not found");
+    const now = Date.now();
+    const today = localToday(household, now);
+    if (previous !== account.balance) throw Error("Balance changed");
+    await post(
+      ctx,
+      household,
+      account,
+      {
+        name: "Balance correction",
+        date: today,
+        notes: "",
+        amount: balance - account.balance,
+      },
+      now,
+    );
+    return null;
+  },
+});
+
 export const change = mutation({
   args: {
     action: v.union(
@@ -227,29 +262,14 @@ export const change = mutation({
       }),
       v.object({ type: v.literal("confirm"), ref: reference, amount: v.int64(), date: v.string() }),
       v.object({ type: v.union(v.literal("skip"), v.literal("cancel")), ref: reference }),
-      v.object({ type: v.literal("correct"), previous: v.int64(), balance: v.int64() }),
     ),
   },
   returns: v.null(),
   handler: async (ctx, { action }) => {
     const { account, household } = await accountFor(ctx);
     if (!account) throw Error("Account not found");
-    const today = localToday(household);
-    if (action.type === "correct") {
-      if (action.previous !== account.balance) throw Error("Balance changed");
-      await post(
-        ctx,
-        account,
-        {
-          name: "Balance correction",
-          date: today,
-          notes: "",
-          amount: action.balance - account.balance,
-        },
-        today,
-      );
-      return null;
-    }
+    const now = Date.now();
+    const today = localToday(household, now);
     const householdId = household._id;
     const previous = action.ref
       ? await requireHouseholdDoc(ctx, "billPlans", action.ref.id, householdId, "Bill not found")
@@ -261,7 +281,7 @@ export const change = mutation({
       if (action.posted) {
         if (previous) throw Error("Confirm separately");
         const { name, notes, date, amount } = pending;
-        await post(ctx, account, { name, notes, date, amount }, today);
+        await post(ctx, household, account, { name, notes, date, amount }, now);
         pending = nextBill(pending);
       }
     } else if (previous && action.type !== "cancel") {
@@ -269,6 +289,7 @@ export const change = mutation({
         if (action.amount <= 0n) throw Error("Invalid amount");
         await post(
           ctx,
+          household,
           account,
           {
             name: previous.name,
@@ -276,32 +297,29 @@ export const change = mutation({
             date: action.date,
             amount: previous.amount < 0n ? -action.amount : action.amount,
           },
-          today,
+          now,
         );
       }
-      pending = nextBill(previous);
+      // nextBill copies every input field, so drop system and ownership fields first.
+      const {
+        _id,
+        _creationTime,
+        householdId: _householdId,
+        revision: _revision,
+        ...scheduled
+      } = previous;
+      pending = nextBill(scheduled);
     }
     if (previous) {
       if (pending) {
-        const { date, month, anchor, name, amount, notes, frequency, payday, secondDay } = pending;
         await ctx.db.replace("billPlans", previous._id, {
+          ...pending,
           householdId,
-          date,
-          month,
-          anchor,
-          name,
-          amount,
-          notes,
-          frequency,
-          payday,
-          secondDay,
-          period: pending.period,
-          reimbursement: pending.reimbursement,
           revision: previous.revision + 1,
         });
       } else await ctx.db.delete("billPlans", previous._id);
     } else if (pending) {
-      if ((await plansFor(ctx, household)).length >= maxPlans) throw Error("Too many plans");
+      if ((await plansFor(ctx, household)).length >= MAX_BILL_PLANS) throw Error("Too many plans");
       await ctx.db.insert("billPlans", { ...pending, householdId, revision: 0 });
     }
     return null;
@@ -324,8 +342,7 @@ export const settlePending = mutation({
     if (postedOn === null) {
       await ctx.db.patch("billAccounts", account._id, { balance: account.balance - item.amount });
     } else {
-      checkDate(postedOn);
-      if (postedOn > localToday(household)) throw Error("Posting date is in the future");
+      checkPostingDate(household, postedOn, Date.now(), "Posting date is in the future");
       await ctx.db.insert("billActivity", {
         householdId: household._id,
         name: item.name,
@@ -377,15 +394,17 @@ export const updatePayday = mutation({
       .unique();
     const scheduled = record?.date ?? paydayDate(key, account.preferences ?? defaultPaydays);
     if (record?.amount !== undefined || expected !== scheduled) throw Error("Payday changed");
-    const today = localToday(household);
     if (amount !== undefined) {
-      if (amount < 0n || date > today) throw Error("Invalid deposit");
+      const now = Date.now();
+      if (amount < 0n) throw Error("Invalid deposit");
+      checkPostingDate(household, date, now, "Invalid deposit");
       if (amount > 0n)
         await post(
           ctx,
+          household,
           account,
           { name: "Payday deposit", paydayKey: key, amount, date, notes: "Payday · " + scheduled },
-          today,
+          now,
         );
     } else {
       const day = Number(date.slice(-2));
@@ -418,33 +437,30 @@ export const revisePosted = mutation({
     );
     if ((item.revision ?? 0) !== revision) throw Error("Transaction changed");
     if (changes) {
-      checkDate(changes.date);
+      checkPostingDate(household, changes.date, Date.now(), "Invalid transaction");
       if (
-        changes.date > localToday(household) ||
-        !changes.name.trim() ||
-        changes.name.length > 100 ||
-        changes.notes.length > 500 ||
+        !validBillText(changes.name, changes.notes) ||
         !changes.amount ||
         (item.included && changes.amount > 0n)
       )
         throw Error("Invalid transaction");
     }
 
+    let paydayKey = item.paydayKey;
     const legacyDate = legacyPaydayDate(item);
-    if (item.paydayKey || legacyDate) {
+    if (paydayKey || legacyDate) {
       const key =
-        item.paydayKey ??
-        legacyDate!.slice(0, 7) + (Number(legacyDate!.slice(-2)) <= 20 ? "-1" : "-2");
+        paydayKey ?? legacyDate!.slice(0, 7) + (Number(legacyDate!.slice(-2)) <= 20 ? "-1" : "-2");
       const day = await ctx.db
         .query("billPaydays")
         .withIndex("by_household_and_key", (q) => q.eq("householdId", household._id).eq("key", key))
         .unique();
-      if (day && day.amount === item.amount && (item.paydayKey || day.date === legacyDate)) {
+      if (day && day.amount === item.amount && (paydayKey || day.date === legacyDate)) {
         if (changes && changes.amount < 0n) throw Error("Expected a deposit");
         // Removing a confirmation reopens the original payday, including any date override.
         await ctx.db.patch(day._id, { amount: changes?.amount });
-        item.paydayKey = key;
-      } else if (item.paydayKey) throw Error("Payday changed");
+        paydayKey = key;
+      } else if (paydayKey) throw Error("Payday changed");
     }
 
     // Imported payments already counted in the opening balance are informational.
@@ -458,7 +474,7 @@ export const revisePosted = mutation({
         ...changes,
         name: changes.name.trim(),
         revision: revision + 1,
-        paydayKey: item.paydayKey,
+        paydayKey,
       });
     } else await ctx.db.delete(id);
     return null;

@@ -5,7 +5,7 @@ import type { Doc } from "../../convex/_generated/dataModel";
 import { countLocalDays, formatLocalDate, getLocalDateKey } from "../../shared/utils/local-date";
 import { formatCents } from "../../shared/utils/money-cents";
 import { getGoalGuidance } from "../utils/goal-guidance";
-import { readAmount } from "../utils/read-amount";
+import { getMemberDisplayName } from "../utils/member-name";
 
 export type GoalDoc = Doc<"goals">;
 export type GoalPriority = GoalDoc["priority"];
@@ -37,31 +37,9 @@ export async function runPlanAction<T>(
   }
 }
 
-export function formatCompactMoney(cents: bigint): string {
-  const formatted = formatCents(cents);
-  return formatted.endsWith(".00") ? formatted.slice(0, -3) : formatted;
-}
-
 export function formatSignedCents(cents: bigint): string {
   if (cents > 0n) return `+${formatCents(cents)}`;
   return formatCents(cents);
-}
-
-export function formatSignedCompact(cents: bigint): string {
-  if (cents > 0n) return `+${formatCompactMoney(cents)}`;
-  return formatCompactMoney(cents);
-}
-
-export function centsToInputValue(cents: bigint): string {
-  const abs = cents < 0n ? -cents : cents;
-  const whole = abs / 100n;
-  const frac = abs % 100n;
-  if (frac === 0n) return whole.toString();
-  return `${whole}.${frac.toString().padStart(2, "0")}`;
-}
-
-export function parseDollarInput(raw: string): bigint | undefined {
-  return readAmount(raw.replaceAll("$", "").replaceAll(",", ""));
 }
 
 export function formatRankTag(position: number): string {
@@ -181,9 +159,7 @@ export function usePlanContext() {
   const memberNameById = computed(() => {
     const map = new Map<string, string>();
     for (const member of memberList.value) {
-      const trimmed = member.name?.trim();
-      const emailPrefix = member.email?.split("@")[0]?.trim();
-      map.set(member._id, trimmed || emailPrefix || "Member");
+      map.set(member._id, getMemberDisplayName(member));
     }
     return map;
   });

@@ -1,11 +1,8 @@
 import { assertPositiveCents } from "../shared/utils/money-cents";
-import { getLocalDateKey, getLocalDayBounds } from "../shared/utils/local-date.ts";
-import { paginationOptsValidator, paginationResultValidator } from "convex/server";
 import { v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "./_generated/server";
 import { mutation, query } from "./_generated/server";
-import { getEffectiveTimeZone } from "./households";
 import {
   appendActiveGoal,
   loadActiveGoalQueue,
@@ -14,6 +11,7 @@ import {
   reorderActiveGoals,
 } from "./lib/active_goal_queue.ts";
 import { requireHouseholdDoc, requireHouseholdMember } from "./lib/household_access";
+import { assertNotFutureLocalDate } from "./lib/local_date_validation";
 import { readHouseholdSavingsSummary } from "./savings";
 import schema from "./schema";
 
@@ -23,12 +21,6 @@ const goalFields = schema.tables.goals.validator.fields;
 
 const goalPriorityValidator = goalFields.priority;
 const goalStatusValidator = goalFields.status;
-
-const inactiveGoalStatusValidator = v.union(
-  v.literal("idea"),
-  v.literal("on_hold"),
-  v.literal("purchased"),
-);
 
 const goalValidator = schema.tables.goals.validator.extend({
   _id: v.id("goals"),
@@ -82,25 +74,6 @@ function normalizeNotes(notes: string): string {
 function assertFiniteTargetDate(targetDate: number | null): void {
   if (targetDate !== null && !Number.isFinite(targetDate)) {
     throw new Error("Target date must be finite");
-  }
-}
-
-function assertInactivePageSize(numItems: number): void {
-  if (numItems !== INACTIVE_GOALS_PAGE_SIZE) {
-    throw new Error(`Inactive goal pages must contain ${INACTIVE_GOALS_PAGE_SIZE} items`);
-  }
-}
-
-function validatePurchaseLocalDate(
-  household: Doc<"households">,
-  localDate: string,
-  now: number,
-): void {
-  const timeZone = getEffectiveTimeZone(household, now);
-  getLocalDayBounds(localDate, timeZone);
-
-  if (localDate > getLocalDateKey(now, timeZone)) {
-    throw new Error("Purchase date cannot be in the future");
   }
 }
 
@@ -269,37 +242,6 @@ export const getById = query({
   },
 });
 
-export const listSection = query({
-  args: {
-    status: inactiveGoalStatusValidator,
-    paginationOpts: paginationOptsValidator,
-  },
-  returns: paginationResultValidator(goalValidator),
-  handler: async (ctx, args) => {
-    const { household } = await requireHouseholdMember(ctx);
-    const householdId = household._id;
-
-    assertInactivePageSize(args.paginationOpts.numItems);
-
-    const result = await ctx.db
-      .query("goals")
-      .withIndex("by_household_and_status", (q) =>
-        q.eq("householdId", householdId).eq("status", args.status),
-      )
-      .order("desc")
-      .paginate(args.paginationOpts);
-
-    if (args.status !== "purchased") {
-      return result;
-    }
-
-    return {
-      ...result,
-      page: await Promise.all(result.page.map((goal) => hydrateActualCost(ctx, goal))),
-    };
-  },
-});
-
 export const create = mutation({
   args: {
     name: v.string(),
@@ -314,10 +256,7 @@ export const create = mutation({
     const { user, household } = await requireHouseholdMember(ctx);
 
     assertPositiveCents(args.estimatedCostCents, "Estimated cost");
-
-    if (args.targetDate !== undefined && !Number.isFinite(args.targetDate)) {
-      throw new Error("Target date must be finite");
-    }
+    assertFiniteTargetDate(args.targetDate ?? null);
 
     const goalId = await ctx.db.insert("goals", {
       householdId: household._id,
@@ -536,7 +475,12 @@ export const purchase = mutation({
       throw new Error("Only goals being saved for can be purchased");
     }
 
-    validatePurchaseLocalDate(household, args.localDate, serverNow);
+    assertNotFutureLocalDate(
+      household,
+      args.localDate,
+      serverNow,
+      "Purchase date cannot be in the future",
+    );
 
     const savingsEntryId = await ctx.db.insert("savingsEntries", {
       householdId: household._id,

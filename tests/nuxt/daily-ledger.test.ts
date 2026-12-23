@@ -24,9 +24,30 @@ beforeEach(() => {
 });
 afterEach(() => {
   loading.spendingMonth = false;
+  householdMembers.value = [{ _id: "1", name: "Sam" }];
+  entries.splice(
+    0,
+    entries.length,
+    {
+      _id: "a",
+      localDate: "2026-12-12",
+      amountCents: 3650n,
+      name: "Lunch",
+      enteredBy: "1",
+      _creationTime: 0,
+    },
+    { _id: "b", localDate: "2026-12-11", amountCents: 5500n, name: "Dinner", _creationTime: 0 },
+  );
   vi.restoreAllMocks();
   vi.useRealTimers();
 });
+const householdMembers = vi.hoisted(() => ({
+  value: [{ _id: "1", name: "Sam" }] as Array<{
+    _id: string;
+    name?: string | null;
+    email?: string | null;
+  }>,
+}));
 mockNuxtImport("useHousehold", () => () => ({
   // A real ref, so the template unwraps it as it does in the app.
   household: shallowRef({
@@ -37,7 +58,7 @@ mockNuxtImport("useHousehold", () => () => ({
     ],
   }),
   effectiveTimeZone: { value: "America/New_York" },
-  members: ref([{ _id: "1", name: "Sam" }]),
+  members: ref(householdMembers.value),
 }));
 const entries = vi.hoisted(() => [
   {
@@ -68,7 +89,10 @@ function render(history = false) {
   return mount(Ledger, { props: { history }, global: { stubs: { NuxtLink: true } } });
 }
 it("shows today's balance and saves a manual amount without requiring a description", async () => {
-  const page = render();
+  const page = mount(Ledger, {
+    props: { history: false },
+    global: { stubs: { NuxtLink: { template: "<a><slot /></a>" } } },
+  });
   expect(page.get(".balance").text()).toBe("$63.50");
   const overview = page.get(".monthly").text();
   expect(overview).toContain("December overview");
@@ -114,7 +138,10 @@ it("keeps the months chart while the selected month is loading", () => {
 });
 
 it("stays idle during the day and rolls over at household midnight", async () => {
-  const page = render();
+  const page = mount(Ledger, {
+    props: { history: false },
+    global: { stubs: { NuxtLink: { template: "<a><slot /></a>" } } },
+  });
   await flushPromises();
   const dateKey = vi.spyOn(localDate, "getLocalDateKey");
   await vi.advanceTimersByTimeAsync(60_000);
@@ -138,4 +165,117 @@ it("reschedules midnight when the household switches zones and cleans up on unmo
   scope.stop();
   await vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1000);
   expect(dateKey).not.toHaveBeenCalled();
+});
+
+it("prefills an edited expense with two decimals and saves a decimal comma", async () => {
+  const page = mount(Ledger, {
+    props: { history: false },
+    global: { stubs: { NuxtLink: { template: "<a><slot /></a>" } } },
+  });
+  await page.get(".rows button").trigger("click");
+  const amount = page.get<HTMLInputElement>(".amount");
+  expect(amount.element.value).toBe("36.50");
+  await amount.setValue("12,25");
+  await page.get("form").trigger("submit");
+  await flushPromises();
+  expect(mutation).toHaveBeenCalledWith(expect.anything(), {
+    expenseId: "a",
+    name: "Lunch",
+    amountCents: 1225n,
+    notes: "",
+    localDate: "2026-12-12",
+  });
+  page.unmount();
+});
+
+it("formats ledger member labels and household avatar labels across fallbacks", () => {
+  householdMembers.value = [
+    { _id: "1", name: "  Sam   Taylor ", email: "sam@example.com" },
+    { _id: "2", name: "   ", email: "alex@example.com" },
+    { _id: "3", name: "", email: "" },
+  ];
+  entries.splice(
+    0,
+    entries.length,
+    {
+      _id: "e1",
+      localDate: "2026-12-12",
+      amountCents: 1000n,
+      name: "Coffee",
+      enteredBy: "1",
+      _creationTime: 0,
+    },
+    {
+      _id: "e2",
+      localDate: "2026-12-12",
+      amountCents: 2000n,
+      name: "Groceries",
+      enteredBy: "2",
+      _creationTime: 0,
+    },
+    {
+      _id: "e3",
+      localDate: "2026-12-12",
+      amountCents: 500n,
+      name: "Parking",
+      enteredBy: "3",
+      _creationTime: 0,
+    },
+    {
+      _id: "e4",
+      localDate: "2026-12-12",
+      amountCents: 700n,
+      name: "Snack",
+      enteredBy: "missing",
+      _creationTime: 0,
+    },
+  );
+
+  const page = mount(Ledger, {
+    props: { history: false },
+    global: { stubs: { NuxtLink: { template: "<a><slot /></a>" } } },
+  });
+  const memberLabels = page.findAll(".row-card__member").map((node) => node.text());
+  expect(memberLabels).toEqual(["Sam", "alex@example.com"]);
+
+  const avatars = page.get(".household-avatars");
+  expect(avatars.attributes("aria-label")).toBe("Household members: Sam   Taylor & alex & Member");
+  expect(page.findAll(".household-avatars__badge").map((node) => node.text())).toEqual([
+    "S",
+    "A",
+    "M",
+  ]);
+  page.unmount();
+});
+
+it("keeps the expense draft open and clears busy after a failed save", async () => {
+  mutation.mockClear();
+  const page = render();
+  await page.get(".summary button").trigger("click");
+  await page.get(".amount").setValue("invalid");
+  await page.get(".sheet-form").trigger("submit");
+  expect(page.get(".sheet-form__alert").text()).toBe(
+    "Enter an amount greater than zero with up to two decimal places.",
+  );
+  expect(mutation).not.toHaveBeenCalled();
+
+  await page.get(".amount").setValue("9.25");
+  const request = Promise.withResolvers<void>();
+  mutation.mockReturnValueOnce(request.promise);
+  const form = page.get(".sheet-form");
+  const submit = form.get<HTMLButtonElement>('button[type="submit"]');
+  await form.trigger("submit");
+  expect(submit.element.disabled).toBe(true);
+  await form.trigger("submit");
+  expect(mutation).toHaveBeenCalledTimes(1);
+
+  request.reject(new Error("Backend details"));
+  await flushPromises();
+  expect(page.get(".sheet-form__alert").text()).toBe(
+    "Couldn’t save changes. Check the date and try again.",
+  );
+  expect(page.get<HTMLDialogElement>("dialog").element.open).toBe(true);
+  expect(page.get<HTMLInputElement>(".amount").element.value).toBe("9.25");
+  expect(submit.element.disabled).toBe(false);
+  page.unmount();
 });

@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import type { ThemePreference } from "../composables/use-theme";
+import { getMemberInitial, trimMemberName } from "../utils/member-name";
 
 const { household, members, effectiveTimeZone, updateTimeZone } = useHousehold();
 const { user } = useConvexUser();
 const { themePreference, setTheme } = useTheme();
-const connected = useState("connected", () => false);
+const connected = useConnected(() => false);
 
 const inviteFeedback = shallowRef<string | null>(null);
 const inviteIsError = shallowRef(false);
@@ -125,10 +126,10 @@ const memberCountLabel = computed(() => {
 });
 
 const displayName = (member: { name?: string; email: string }) =>
-  member.name?.trim() || member.email;
+  trimMemberName(member.name) || member.email;
 
 const memberInitial = (member: { name?: string; email: string }) =>
-  displayName(member).charAt(0).toUpperCase() || "?";
+  getMemberInitial(displayName(member));
 
 const showFeedback = (message: string, isError = false) => {
   inviteIsError.value = isError;

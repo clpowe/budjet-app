@@ -1,7 +1,6 @@
 import { api } from "../../convex/_generated/api";
+import { getEffectiveTimeZone } from "../../shared/utils/household-time-zone";
 import { computed, watch } from "vue";
-
-export const DEFAULT_HOUSEHOLD_TIME_ZONE = "America/New_York";
 
 const getErrorMessage = (error: unknown) => {
   return error instanceof Error ? error.message : "An unexpected error occurred";
@@ -33,19 +32,9 @@ export const useHousehold = () => {
     { immediate: true },
   );
 
-  const effectiveTimeZone = computed(() => {
-    const currentHousehold = household.value;
-
-    if (
-      currentHousehold?.pendingTimeZone &&
-      currentHousehold.pendingTimeZoneEffectiveAt !== undefined &&
-      timeZoneNow.value >= currentHousehold.pendingTimeZoneEffectiveAt
-    ) {
-      return currentHousehold.pendingTimeZone;
-    }
-
-    return currentHousehold?.timeZone ?? DEFAULT_HOUSEHOLD_TIME_ZONE;
-  });
+  const effectiveTimeZone = computed(() =>
+    getEffectiveTimeZone(household.value, timeZoneNow.value),
+  );
 
   // Sync user with Convex when they sign in
   const syncUser = async () => {

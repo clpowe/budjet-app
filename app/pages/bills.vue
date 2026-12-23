@@ -2,8 +2,13 @@
 import type { Id } from "../../convex/_generated/dataModel";
 import { api } from "../../convex/_generated/api";
 import { billsTone, outlook } from "../../shared/utils/bills";
-import { formatCents } from "../../shared/utils/money-cents";
-import { formatLocalDate, getNextMonthStart, addLocalDays } from "../../shared/utils/local-date";
+import { formatCents, formatCompactMoney } from "../../shared/utils/money-cents";
+import {
+  addLocalDays,
+  countLocalDays,
+  formatLocalDate,
+  getNextMonthStart,
+} from "../../shared/utils/local-date";
 import PostedEditor from "../components/posted-editor.vue";
 import BillEditor from "../components/bill-editor.vue";
 import PaydayEditor from "../components/payday-editor.vue";
@@ -187,9 +192,12 @@ watchEffect(() => {
 });
 
 const client = useConvexClient();
-const connected = useState<boolean>("connected");
-const settling = ref<Id<"billPending">>();
-const pendingError = ref("");
+const connected = useConnected();
+const {
+  pending: settling,
+  error: pendingError,
+  run: runSettlement,
+} = useGuardedAction<Id<"billPending">>();
 
 function confirmPosting(id: Id<"billPending">, event: Event) {
   const form = new FormData(event.currentTarget as HTMLFormElement);
@@ -205,15 +213,13 @@ async function settle(id: Id<"billPending">, date: string | null) {
     )
   )
     return;
-  pendingError.value = "";
-  settling.value = id;
-  try {
-    await client.mutation(api.bills.settlePending, { id, postedOn: date });
-  } catch {
-    pendingError.value = "Couldn’t update this entry. Check the posting date and try again.";
-  } finally {
-    settling.value = undefined;
-  }
+  await runSettlement(
+    id,
+    async () => {
+      await client.mutation(api.bills.settlePending, { id, postedOn: date });
+    },
+    "Couldn’t update this entry. Check the posting date and try again.",
+  );
 }
 
 function dateLabel(value: string) {
@@ -230,10 +236,13 @@ function gutterParts(date: string) {
   return { mon, day };
 }
 
+/** Signed whole days from `from` to `to` (negative when `to` is earlier); NaN for invalid dates. */
 function daysBetween(from: string, to: string): number {
-  const a = Date.parse(from + "T00:00:00Z");
-  const b = Date.parse(to + "T00:00:00Z");
-  return Math.round((b - a) / 86_400_000);
+  try {
+    return to >= from ? countLocalDays(from, to) : -countLocalDays(to, from);
+  } catch {
+    return Number.NaN;
+  }
 }
 
 function billGutterStatus(date: string, hasDueDate: boolean): { text: string; state: string } {
@@ -247,11 +256,6 @@ function billGutterStatus(date: string, hasDueDate: boolean): { text: string; st
 
 function money(amount: bigint) {
   return (amount > 0n ? "+" : "") + formatCents(amount);
-}
-
-function formatCompactMoney(cents: bigint): string {
-  const formatted = formatCents(cents);
-  return formatted.endsWith(".00") ? formatted.slice(0, -3) : formatted;
 }
 </script>
 

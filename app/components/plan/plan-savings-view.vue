@@ -1,10 +1,9 @@
 <script setup lang="ts">
 import { computed } from "vue";
-import { formatCents } from "../../../shared/utils/money-cents";
+import { formatCents, formatCompactMoney } from "../../../shared/utils/money-cents";
 import UiBlueprintFrame from "../ui/blueprint-frame.vue";
 import PlanSavingsChart from "./plan-savings-chart.vue";
 import {
-  formatCompactMoney,
   formatShortLocalDate,
   formatSignedCents,
   usePlanContext,

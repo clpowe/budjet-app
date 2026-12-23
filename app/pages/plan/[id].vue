@@ -2,7 +2,7 @@
 import { computed, ref } from "vue";
 import { api } from "../../../convex/_generated/api";
 import type { Id } from "../../../convex/_generated/dataModel";
-import { formatCents } from "../../../shared/utils/money-cents";
+import { formatCents, formatCompactMoney } from "../../../shared/utils/money-cents";
 import PlanGoalSheet from "../../components/plan/plan-goal-sheet.vue";
 import PlanPurchaseSheet from "../../components/plan/plan-purchase-sheet.vue";
 import UiAlertBanner from "../../components/ui/alert-banner.vue";
@@ -12,7 +12,6 @@ import UiHouseholdAvatars from "../../components/ui/household-avatars.vue";
 import UiStatusBadge from "../../components/ui/status-badge.vue";
 import {
   computeFundingPercent,
-  formatCompactMoney,
   formatDaysRemainingLabel,
   formatMediumLocalDate,
   formatPriorityTitle,
@@ -50,8 +49,7 @@ useHead({
 const editSheetOpen = ref(false);
 const purchaseSheetOpen = ref(false);
 const purchaseMode = ref<"purchase" | "correct">("purchase");
-const actionError = ref("");
-const isActing = ref(false);
+const { busy: isActing, error: actionError, run } = useGuardedAction();
 const confirmDelete = ref(false);
 
 const isPurchased = computed(() => goal.value?.status === "purchased");
@@ -132,43 +130,27 @@ function openPurchaseSheet(mode: "purchase" | "correct") {
 }
 
 async function handleChangeStatus(status: GoalStatus) {
-  if (!goal.value || isActing.value) return;
-  actionError.value = "";
+  const current = goal.value;
+  if (!current || isActing.value) return;
   confirmDelete.value = false;
-  isActing.value = true;
-  const result = await changeGoalStatus({ goalId: goal.value._id, status });
-  isActing.value = false;
-  if (!result.success) {
-    actionError.value = result.error;
-  }
+  await run(true, () => changeGoalStatus({ goalId: current._id, status }));
 }
 
 async function handleDelete() {
-  if (!goal.value || isActing.value) return;
+  const current = goal.value;
+  if (!current || isActing.value) return;
   if (!confirmDelete.value) {
     confirmDelete.value = true;
     return;
   }
-  actionError.value = "";
-  isActing.value = true;
-  const result = await removeGoal({ goalId: goal.value._id });
-  isActing.value = false;
-  if (!result.success) {
-    actionError.value = result.error;
-    return;
-  }
-  await router.push("/plan");
+  const deleted = await run(true, () => removeGoal({ goalId: current._id }));
+  if (deleted) await router.push("/plan");
 }
 
 async function handleUndoPurchase() {
-  if (!goal.value || isActing.value) return;
-  actionError.value = "";
-  isActing.value = true;
-  const result = await undoPurchase({ goalId: goal.value._id });
-  isActing.value = false;
-  if (!result.success) {
-    actionError.value = result.error;
-  }
+  const current = goal.value;
+  if (!current || isActing.value) return;
+  await run(true, () => undoPurchase({ goalId: current._id }));
 }
 </script>
 

@@ -1,9 +1,10 @@
 import { v } from "convex/values";
 import { mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
 import type { Doc, Id } from "./_generated/dataModel";
-import { getEffectiveTimeZone } from "./households";
+import { getEffectiveTimeZone } from "../shared/utils/household-time-zone";
 import { requireHouseholdDoc, requireHouseholdMember } from "./lib/household_access";
-import { getLocalDateKey, getLocalDayBounds } from "../shared/utils/local-date.ts";
+import { assertNotFutureLocalDate } from "./lib/local_date_validation";
+import { getLocalDateKey } from "../shared/utils/local-date.ts";
 import { assertPositiveCents } from "../shared/utils/money-cents";
 import {
   buildSavingsHistory,
@@ -56,13 +57,12 @@ function validateManualEntry(
 
   const notes = (input.notes ?? "").trim();
   assertPositiveCents(input.amountCents, "Amount");
-
-  const timeZone = getEffectiveTimeZone(household, now);
-  getLocalDayBounds(input.localDate, timeZone);
-
-  if (input.localDate > getLocalDateKey(now, timeZone)) {
-    throw new Error("Savings entry date cannot be in the future");
-  }
+  assertNotFutureLocalDate(
+    household,
+    input.localDate,
+    now,
+    "Savings entry date cannot be in the future",
+  );
 
   return { label, notes };
 }

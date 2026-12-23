@@ -40,9 +40,16 @@ test("shared daily ledger preserves authors, isolates households and supports un
   expect(deleted.removed).toHaveLength(1);
   const removal = { expenseId, removedAt: deleted.removed[0]!.removedAt! };
   await expect(other.mutation(api.expenses.discardRemoved, removal)).rejects.toThrow();
-  await expect(one.mutation(api.expenses.deleteExpense, { expenseId })).rejects.toThrow();
+  await expect(one.mutation(api.expenses.updateExpense, { expenseId, ...fields })).rejects.toThrow(
+    "Expense removed",
+  );
+  await expect(
+    one.mutation(api.expenses.discardRemoved, { expenseId, removedAt: removal.removedAt - 1 }),
+  ).rejects.toThrow("Expense changed");
   await two.mutation(api.expenses.toggleRemoval, { expenseId, undo: true });
-  await expect(one.mutation(api.expenses.discardRemoved, removal)).rejects.toThrow();
+  await expect(one.mutation(api.expenses.discardRemoved, removal)).rejects.toThrow(
+    "Expense changed",
+  );
   expect((await one.query(api.expenses.spendingMonth, args)).entries[0]).toMatchObject({
     enteredBy: ownerId,
     localDate: "2026-12-11",
@@ -56,8 +63,12 @@ test("shared daily ledger preserves authors, isolates households and supports un
   await expect(
     one.mutation(api.expenses.createExpense, { ...fields, localDate: "2026-12-13" }),
   ).rejects.toThrow();
+  vi.advanceTimersByTime(1_000);
   await one.mutation(api.expenses.toggleRemoval, { expenseId, undo: false });
   const { removed } = await one.query(api.expenses.spendingMonth, args);
+  await expect(one.mutation(api.expenses.discardRemoved, removal)).rejects.toThrow(
+    "Expense changed",
+  );
   await one.mutation(api.expenses.discardRemoved, { expenseId, removedAt: removed[0]!.removedAt! });
   expect(await t.run((ctx) => ctx.db.get("expenses", expenseId))).toBeNull();
 });

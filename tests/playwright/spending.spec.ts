@@ -100,6 +100,7 @@ test("backdated spending stays on its own day when the budget changes", async ({
   await page.getByRole("link", { name: "Today" }).click();
   await add(page, "5", "Coffee");
   await page.getByRole("link", { name: "Settings", exact: true }).click();
+  await expect(page.getByLabel("Daily budget in dollars")).toHaveValue("100.00");
   await page.getByLabel("Daily budget in dollars").fill("75");
   await page.getByRole("button", { name: "Save" }).click();
   await expect(page.getByText("Daily budget saved.")).toBeVisible();
@@ -264,8 +265,11 @@ test("Bills imports schedules, reconciles manually, and never changes Today", as
   await dialog.getByRole("button", { name: "Mark received" }).click();
   await expect(page.locator(".balance")).toHaveText("$608.50");
   await page.getByRole("button", { name: "Correct balance" }).click();
+  await dialog.getByRole("button", { name: "Save" }).click();
+  await expect(dialog.getByRole("alert")).toHaveText("The balance is already correct.");
   await dialog.getByLabel("Actual balance").fill("600");
   await dialog.getByRole("button", { name: "Save" }).click();
+  await expect(page.locator(".balance")).toHaveText("$600.00");
   await page.getByRole("button", { name: "Activity" }).click();
   await expect(page.locator(".entries")).toContainText("-$8.50");
   await page.getByRole("button", { name: "Previous month" }).click();

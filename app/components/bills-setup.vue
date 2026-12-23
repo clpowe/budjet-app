@@ -1,18 +1,18 @@
 <script setup lang="ts">
 import { api } from "../../convex/_generated/api";
-import { formatCents, parseMoneyToCents } from "../../shared/utils/money-cents";
+import { formatCents } from "../../shared/utils/money-cents";
 import { formatLocalDate } from "../../shared/utils/local-date";
+import { parseCurrencyInput } from "../utils/money-input";
 import UiBlueprintFrame from "./ui/blueprint-frame.vue";
 import UiHouseholdAvatars from "./ui/household-avatars.vue";
 import UiAlertBanner from "./ui/alert-banner.vue";
 
 const { members } = useHousehold();
 const client = useConvexClient();
-const connected = useState<boolean>("connected");
+const connected = useConnected();
 const balance = ref("");
-const busy = ref(false);
+const { busy, error: message, run } = useGuardedAction();
 const fileState = ref<"ready" | "reading" | "invalid">("ready");
-const message = ref("");
 const bills = ref<{ name: string; amount: bigint; date: string; notes: string; paid: boolean }[]>(
   [],
 );
@@ -55,19 +55,18 @@ async function openAccount() {
   message.value = "";
   let cents: bigint;
   try {
-    cents = parseMoneyToCents(balance.value.trim().replace(/[$,]/g, ""), { allowNegative: true });
+    cents = parseCurrencyInput(balance.value, { allowNegative: true });
   } catch {
     message.value = "Enter the current balance in dollars, including cents.";
     return;
   }
-  busy.value = true;
-  try {
-    await client.mutation(api.bills.openAccount, { balance: cents, bills: bills.value });
-  } catch {
-    message.value = "Couldn’t open the account. Check the entries and try again.";
-  } finally {
-    busy.value = false;
-  }
+  await run(
+    true,
+    async () => {
+      await client.mutation(api.bills.openAccount, { balance: cents, bills: bills.value });
+    },
+    "Couldn’t open the account. Check the entries and try again.",
+  );
 }
 </script>
 

@@ -5,13 +5,12 @@ import UiAppSheet from "../ui/app-sheet.vue";
 import UiBlueprintFrame from "../ui/blueprint-frame.vue";
 import UiSegmentedSwitcher from "../ui/segmented-switcher.vue";
 import {
-  centsToInputValue,
-  parseDollarInput,
   usePlanActions,
   usePlanContext,
   type ManualSavingsKind,
   type SavingsEntry,
 } from "../../composables/use-plan";
+import { formatAbsoluteCompactInput, parseDollarInput } from "../../utils/money-input";
 
 const props = withDefaults(
   defineProps<{
@@ -41,8 +40,7 @@ const amountInput = ref("");
 const label = ref("");
 const localDate = ref("");
 const notes = ref("");
-const errorMessage = ref("");
-const isSubmitting = ref(false);
+const { busy: isSubmitting, error: errorMessage, run } = useGuardedAction();
 const confirmDelete = ref(false);
 
 const isEditing = computed(() => Boolean(props.entry && props.entry.kind !== "purchase"));
@@ -64,9 +62,7 @@ function resetForm() {
   confirmDelete.value = false;
   if (props.entry && props.entry.kind !== "purchase") {
     kind.value = props.entry.kind;
-    amountInput.value = centsToInputValue(
-      props.entry.amountCents < 0n ? -props.entry.amountCents : props.entry.amountCents,
-    );
+    amountInput.value = formatAbsoluteCompactInput(props.entry.amountCents);
     label.value = props.entry.label;
     localDate.value = props.entry.localDate;
     notes.value = props.entry.notes;
@@ -129,8 +125,7 @@ async function onSubmit() {
     return;
   }
 
-  isSubmitting.value = true;
-  try {
+  await run(true, async () => {
     const result =
       isEditing.value && props.entry
         ? await updateSavingsEntry({
@@ -149,39 +144,28 @@ async function onSubmit() {
             localDate: localDate.value,
           });
 
-    if (!result.success) {
-      errorMessage.value = result.error;
-      return;
-    }
+    if (!result.success) return result;
 
     emit("saved");
     emit("update:modelValue", false);
-  } finally {
-    isSubmitting.value = false;
-  }
+  });
 }
 
 async function onDelete() {
-  if (!props.entry || isSubmitting.value) return;
+  const entry = props.entry;
+  if (!entry || isSubmitting.value) return;
   if (!confirmDelete.value) {
     confirmDelete.value = true;
     return;
   }
 
-  isSubmitting.value = true;
-  errorMessage.value = "";
-  try {
-    const result = await deleteSavingsEntry({ entryId: props.entry._id });
-    if (!result.success) {
-      errorMessage.value = result.error;
-      return;
-    }
+  await run(true, async () => {
+    const result = await deleteSavingsEntry({ entryId: entry._id });
+    if (!result.success) return result;
 
     emit("deleted");
     emit("update:modelValue", false);
-  } finally {
-    isSubmitting.value = false;
-  }
+  });
 }
 </script>
 

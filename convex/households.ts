@@ -2,50 +2,17 @@ import { v } from "convex/values";
 import { mutation, query } from "./_generated/server";
 import { findCurrentUser, getAuthenticatedUser } from "./lib/helpers";
 import { requireHouseholdMember } from "./lib/household_access";
-import type { Doc } from "./_generated/dataModel";
 import {
-  getLocalDateKey,
-  getLocalDayBounds,
-  getNextLocalDate,
-} from "../shared/utils/local-date.ts";
-
-const DEFAULT_HOUSEHOLD_TIME_ZONE = "America/New_York";
-
-type HouseholdTimeZoneSettings = Pick<
-  Doc<"households">,
-  "timeZone" | "pendingTimeZone" | "pendingTimeZoneEffectiveAt"
->;
+  DEFAULT_HOUSEHOLD_TIME_ZONE,
+  getEffectiveTimeZone,
+} from "../shared/utils/household-time-zone";
+import { getLocalDateKey, getLocalDayBounds } from "../shared/utils/local-date.ts";
 
 const timeZoneUpdateResultValidator = v.object({
   currentTimeZone: v.string(),
   pendingTimeZone: v.string(),
   pendingTimeZoneEffectiveAt: v.number(),
 });
-
-export function getStoredHouseholdTimeZone(
-  household: Pick<HouseholdTimeZoneSettings, "timeZone">,
-): string {
-  return household.timeZone;
-}
-
-export function getEffectiveTimeZone(household: HouseholdTimeZoneSettings, at: number): string {
-  if (
-    household.pendingTimeZone &&
-    household.pendingTimeZoneEffectiveAt !== undefined &&
-    at >= household.pendingTimeZoneEffectiveAt
-  ) {
-    return household.pendingTimeZone;
-  }
-
-  return getStoredHouseholdTimeZone(household);
-}
-
-export function getNextLocalMidnightTimestamp(timestamp: number, timeZone: string): number {
-  const currentLocalDate = getLocalDateKey(timestamp, timeZone);
-  const nextLocalDate = getNextLocalDate(currentLocalDate, timeZone);
-
-  return getLocalDayBounds(nextLocalDate, timeZone).startTimestamp;
-}
 
 function generateInviteCode(): string {
   return Math.random().toString(36).substring(2, 8).toUpperCase();
@@ -127,7 +94,10 @@ export const updateTimeZone = mutation({
     ) {
       pendingTimeZoneEffectiveAt = household.pendingTimeZoneEffectiveAt;
     } else {
-      pendingTimeZoneEffectiveAt = getNextLocalMidnightTimestamp(now, currentTimeZone);
+      pendingTimeZoneEffectiveAt = getLocalDayBounds(
+        getLocalDateKey(now, currentTimeZone),
+        currentTimeZone,
+      ).endExclusiveTimestamp;
     }
 
     await ctx.db.patch(household._id, {

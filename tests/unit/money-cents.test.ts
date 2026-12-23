@@ -3,7 +3,7 @@ import {
   assertNonNegativeCents,
   assertPositiveCents,
   formatCents,
-  legacyDollarsToCents,
+  formatCompactMoney,
   parseMoneyToCents,
 } from "../../shared/utils/money-cents";
 
@@ -48,11 +48,13 @@ describe("money cents", () => {
     expect(formatCents(-42n)).toBe("-$0.42");
   });
 
-  it("quantizes legacy floating-dollar values once", () => {
-    expect(legacyDollarsToCents(0.1 + 0.2)).toBe(30n);
-    expect(legacyDollarsToCents(-12.345)).toBe(-1_234n);
-    expect(() => legacyDollarsToCents(Number.NaN)).toThrow();
-    expect(() => legacyDollarsToCents(Number.POSITIVE_INFINITY)).toThrow();
+  it("formats compact cents exactly, including negatives and grouping", () => {
+    expect(formatCompactMoney(0n)).toBe("$0");
+    expect(formatCompactMoney(1_000n)).toBe("$10");
+    expect(formatCompactMoney(1_234_567_890n)).toBe("$12,345,678.90");
+    expect(formatCompactMoney(-42n)).toBe("-$0.42");
+    expect(formatCompactMoney(-12_300n)).toBe("-$123");
+    expect(formatCompactMoney(12_345n)).toBe("$123.45");
   });
 });
 
