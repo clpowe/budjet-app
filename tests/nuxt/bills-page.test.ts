@@ -191,6 +191,37 @@ describe("Bills page", () => {
     expect(openDialog!.get<HTMLInputElement>(".bill-editor__amount").element.value).toBe("65.00");
   });
 
+  it("shows a confirm button only on due bills and reaches the rest through the row", async () => {
+    const page = mountPage();
+    const row = (name: string) => page.findAll(".entry").find((r) => r.text().includes(name))!;
+    const dialog = () =>
+      page.findAll<HTMLDialogElement>("dialog").find(({ element }) => element.open)!;
+
+    expect(row("Internet").text()).toContain("overdue");
+    expect(row("Internet").text()).not.toContain("Balance after");
+    expect(row("Internet").find('[aria-label="Mark paid · Internet"]').exists()).toBe(true);
+
+    expect(row("Rent").text()).toContain("Balance after");
+    expect(row("Rent").find(".entry-confirm").exists()).toBe(false);
+    await row("Rent").get(".details").trigger("click");
+    expect(dialog().text()).toContain("Edit schedule");
+    await dialog()
+      .findAll("button")
+      .find((b) => b.text() === "Mark paid")!
+      .trigger("click");
+    expect(dialog().text()).toContain("Rent · This occurrence only");
+    expect(dialog().get<HTMLInputElement>(".bill-editor__amount").element.value).toBe("1200.00");
+    dialog().element.close();
+
+    await page.get(".deposit .details").trigger("click");
+    expect(dialog().text()).toContain("Confirm deposit");
+    await dialog()
+      .findAll("button")
+      .find((b) => b.text() === "Change date")!
+      .trigger("click");
+    expect(dialog().text()).toContain("Change payday");
+  });
+
   it("navigates months and clears selected when returning to the current month", async () => {
     const page = mountPage();
     expect(page.get(".month-picker h2").text()).toBe("December 2026");

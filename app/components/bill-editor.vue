@@ -297,6 +297,15 @@ async function submit(operation: Operation) {
 
         <div v-if="current && mode === 'save'" class="bill-editor__footer c-split">
           <button
+            type="button"
+            class="btn"
+            data-variant="secondary"
+            :disabled="busy"
+            @click="open('confirm', current)"
+          >
+            {{ current.amount > 0n ? "Mark received" : "Mark paid" }}
+          </button>
+          <button
             v-if="current.frequency !== 'Never'"
             type="button"
             class="btn"

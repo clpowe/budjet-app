@@ -117,10 +117,23 @@ async function save() {
       </template>
 
       <template v-else-if="slot">
-        <p class="payday-editor__slot u-overline u-muted">
-          Payday ·
-          {{ formatLocalDate(slot.date, { month: "long", day: "numeric", year: "numeric" }) }}
-        </p>
+        <div class="payday-editor__when c-split">
+          <p class="payday-editor__slot u-overline u-muted">
+            Payday ·
+            {{ formatLocalDate(slot.date, { month: "long", day: "numeric", year: "numeric" }) }}
+          </p>
+          <button
+            v-if="mode === 'confirm' && !slot.late"
+            type="button"
+            class="btn payday-editor__move"
+            data-variant="secondary"
+            data-size="compact"
+            :disabled="busy"
+            @click="open('move', slot)"
+          >
+            Change date
+          </button>
+        </div>
 
         <template v-if="mode === 'confirm'">
           <div id="deposit-recommendation" class="payday-editor__recommendation c-split">
@@ -185,8 +198,17 @@ async function save() {
     font-weight: 600;
   }
 
+  .payday-editor__when {
+    flex-wrap: wrap;
+    gap: var(--space-xs) var(--space-md);
+  }
+
   .payday-editor__slot {
     font-size: var(--text-caption);
+  }
+
+  .payday-editor__move {
+    min-height: 44px;
   }
 
   .payday-editor__recommendation {

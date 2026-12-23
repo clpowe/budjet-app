@@ -6,12 +6,13 @@ const props = withDefaults(
   defineProps<{
     date: string;
     tone?: "neutral" | "payday" | "overdue" | "today" | "posted";
-    tag?: string;
+    /** Fills the row height and stays beside its content at every width. */
+    compact?: boolean;
     as?: "div" | "span";
   }>(),
   {
     tone: "neutral",
-    tag: undefined,
+    compact: false,
     as: "div",
   },
 );
@@ -20,10 +21,14 @@ const parts = computed(() => gutterParts(props.date));
 </script>
 
 <template>
-  <component :is="as" class="date-gutter" :class="`date-gutter--${tone}`" aria-hidden="true">
+  <component
+    :is="as"
+    class="date-gutter"
+    :class="[`date-gutter--${tone}`, { 'date-gutter--compact': compact }]"
+    aria-hidden="true"
+  >
     <span class="date-gutter__mon">{{ parts.mon }}</span>
     <span class="date-gutter__day">{{ parts.day }}</span>
-    <span v-if="tag" class="date-gutter__tag">{{ tag }}</span>
   </component>
 </template>
 
@@ -42,14 +47,18 @@ const parts = computed(() => gutterParts(props.date));
     flex-shrink: 0;
   }
 
+  .date-gutter--compact {
+    align-self: stretch;
+    color: var(--text-secondary);
+  }
+
   .date-gutter--payday {
-    border-right-color: var(--border-payday);
+    background-color: var(--bg-payday-soft);
     color: var(--text-payday);
   }
 
   .date-gutter--overdue {
     background-color: var(--bg-danger-soft);
-    border-right-color: var(--border-danger);
     color: var(--text-danger);
   }
 
@@ -68,35 +77,25 @@ const parts = computed(() => gutterParts(props.date));
     letter-spacing: 0.08em;
   }
 
+  .date-gutter--compact .date-gutter__mon {
+    font-size: var(--text-overline);
+    letter-spacing: 0.06em;
+  }
+
   .date-gutter__day {
     font-size: 1.0625rem;
     font-weight: 700;
     letter-spacing: -0.02em;
   }
 
-  .date-gutter__tag {
-    font-size: 0.5625rem;
-    font-weight: 600;
-    letter-spacing: 0.06em;
-    opacity: 0.9;
-  }
-
   @container (width < 22rem) {
-    .date-gutter {
+    .date-gutter:not(.date-gutter--compact) {
       display: flex;
       justify-content: flex-start;
       gap: var(--space-sm);
       padding: var(--space-xs) var(--space-md);
       border-right: 0;
       border-bottom: 1px solid var(--border-subtle);
-    }
-
-    .date-gutter--payday {
-      border-bottom-color: var(--border-payday);
-    }
-
-    .date-gutter--overdue {
-      border-bottom-color: var(--border-danger);
     }
   }
 }

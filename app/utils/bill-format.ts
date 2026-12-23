@@ -24,17 +24,23 @@ export function daysBetween(from: string, to: string): number {
   }
 }
 
-export function billGutterStatus(
+/** How a scheduled bill reads in the list; `due` rows carry their confirm button. */
+export function billRowStatus(
   date: string,
-  hasDueDate: boolean,
+  bill: { hasDueDate: boolean; preview: boolean; excluded: boolean },
   today: string,
-): { text: string; state: "neutral" | "overdue" | "today" } {
-  if (!hasDueDate) return { text: "PAYDAY", state: "neutral" };
-  if (date < today) return { text: "OVERDUE", state: "overdue" };
-  if (date === today) return { text: "TODAY", state: "today" };
-  const diff = daysBetween(today, date);
-  if (diff > 0 && diff <= 30) return { text: `IN ${diff}D`, state: "neutral" };
-  return { text: "DUE", state: "neutral" };
+): { tone: "neutral" | "overdue" | "today"; label: string; due: boolean } {
+  const due = !bill.preview && date <= today;
+  if (bill.hasDueDate && date < today) return { tone: "overdue", label: "overdue", due };
+  if (bill.hasDueDate && date === today) return { tone: "today", label: "today", due };
+  const label = bill.excluded
+    ? "excluded until received"
+    : bill.preview
+      ? "forecast"
+      : bill.hasDueDate
+        ? ""
+        : "no due date";
+  return { tone: "neutral", label, due };
 }
 
 export function money(amount: bigint): string {
