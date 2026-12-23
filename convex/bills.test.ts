@@ -304,7 +304,7 @@ test("payday changes are household scoped, duplicate safe and separate from esti
   for (const user of [owner, other])
     await user.mutation(api.bills.openAccount, { balance: 5000n, bills: [] });
   const read = () => partner.query(api.bills.view, { limit: 50 });
-  const settings = { first: 15, second: 31, adjust: false, cushion: 0n };
+  const settings = { first: 15, second: 31, adjust: false, cushion: 0n, deposit: 185_050n };
   await owner.mutation(api.bills.preferences, { settings });
   expect((await read())?.funding.preferences).toEqual(settings);
   const key = "2026-12-1";
@@ -323,6 +323,32 @@ test("payday changes are household scoped, duplicate safe and separate from esti
   expect((await read())?.balance).toBe(11000n);
   expect((await read())?.activity).toHaveLength(2);
   expect((await other.query(api.bills.view, { limit: 50 }))?.funding.records).toEqual([]);
+});
+
+test("payday deposit defaults for older accounts and rejects amounts that are not positive", async () => {
+  const t = convexTest(schema, modules);
+  const { householdId } = await t.run((ctx) => insertHousehold(ctx, { owner: "owner" }));
+  const owner = t.withIdentity(testIdentity("owner"));
+  await owner.mutation(api.bills.openAccount, { balance: 5000n, bills: [] });
+  const read = async () => (await owner.query(api.bills.view, { limit: 10 }))?.funding.preferences;
+  expect((await read())?.deposit).toBe(270_000n);
+
+  // Settings saved before the deposit became configurable have no deposit field.
+  const older = { first: 10, second: 28, adjust: false, cushion: 500n };
+  await t.run(async (ctx) => {
+    const account = await ctx.db
+      .query("billAccounts")
+      .withIndex("by_household", (q) => q.eq("householdId", householdId))
+      .unique();
+    await ctx.db.patch("billAccounts", account!._id, { preferences: older });
+  });
+  expect(await read()).toEqual({ ...older, deposit: 270_000n });
+
+  for (const deposit of [0n, -1n])
+    await expect(
+      owner.mutation(api.bills.preferences, { settings: { ...older, deposit } }),
+    ).rejects.toThrow("Invalid payday settings");
+  expect(await read()).toEqual({ ...older, deposit: 270_000n });
 });
 
 test("posted revisions are household scoped, reject stale changes and preserve pending amounts", async () => {

@@ -104,7 +104,9 @@ export function outlook<T extends Schedule>(
       Number(b.amount > 0n) - Number(a.amount > 0n),
   );
   const remainingEvents = events.filter((event) => event.date >= current);
-  const projections = funding ? projectPaydays(periods, remainingEvents, balance, today) : [];
+  const projections = funding
+    ? projectPaydays(periods, remainingEvents, balance, today, funding.preferences.deposit)
+    : [];
   const upcoming = projections.filter((r) => !r.late);
   const deposits = upcoming.filter((r) => r.date >= start && r.date < end);
   const awaiting = projections.filter((r) => r.late);

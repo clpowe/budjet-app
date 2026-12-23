@@ -86,6 +86,29 @@ it("leaves payday settings open and restores Save after a rejected mutation", as
   page.unmount();
 });
 
+it("prefills and saves the expected deposit beside the minimum balance", async () => {
+  mutation.mockResolvedValue(null);
+  const page = mount(PaydayEditor, { props: { today, settings: defaultPaydays } });
+  page.vm.open("settings");
+  await flushPromises();
+  const field = (label: string) =>
+    page
+      .findAll("label")
+      .find((item) => item.text().startsWith(label))!
+      .get<HTMLInputElement>("input");
+  expect(field("Expected deposit per payday").element.value).toBe("2700.00");
+  expect(field("Minimum balance").element.value).toBe("100.00");
+
+  await field("Expected deposit per payday").setValue("$1,850.50");
+  await page.get("form").trigger("submit");
+  await flushPromises();
+  expect(mutation).toHaveBeenCalledWith(api.bills.preferences, {
+    settings: { ...defaultPaydays, deposit: 185_050n },
+  });
+  expect(page.get<HTMLDialogElement>("dialog").element.open).toBe(false);
+  page.unmount();
+});
+
 it("validates the starting balance before opening an account and allows retry after failure", async () => {
   const page = mount(BillsSetup);
   await page.get(".bills-setup__balance-input").setValue("invalid");
