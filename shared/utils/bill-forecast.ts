@@ -64,13 +64,19 @@ export interface PaydaySummary {
 }
 
 export interface Forecast extends BalanceSummary {
+  /** Household effective local date this forecast starts on. */
+  today: string;
   /** Exclusive end of the horizon. */
   through: string;
+  /** Exclusive end of the lookahead window past `through` for final payday windows. */
+  lookaheadThrough: string;
   timeline: TimelineEvent[];
+  /** Single ordered timeline through `lookaheadThrough`, including post-horizon lookahead events. */
+  lookaheadTimeline: TimelineEvent[];
   days: DaySummary[];
   months: MonthSummary[];
   paydays: PaydaySummary[];
-  /** Missed, unconfirmed paydays. They contribute nothing. */
+  /** Missed, unconfirmed, unskipped paydays. They contribute nothing. */
   awaiting: { key: string; date: string }[];
 }
 
@@ -180,18 +186,22 @@ export function forecastOccurrences(
 
   if (funding) {
     for (const slot of payCalendar(funding, expandThrough)) {
-      // Confirmed deposits are already in the balance.
-      if (slot.amount !== undefined || slot.date >= expandThrough) continue;
+      // Confirmed and skipped paydays are excluded from projection and awaiting.
+      if (slot.amount !== undefined || slot.skipped || slot.date >= expandThrough) continue;
       if (slot.date < today) {
         awaiting.push({ key: slot.key, date: slot.date });
         continue;
+      }
+      const expected = slot.expected ?? funding.preferences.deposit;
+      if (expected < 0n) {
+        throw new RangeError("Expected payday deposit must be non-negative");
       }
       events.push({
         id: "payday:" + slot.key,
         kind: "deposit",
         date: slot.date,
         originalDate: slot.date,
-        amount: funding.preferences.deposit,
+        amount: expected,
         paydayKey: slot.key,
       });
     }
@@ -262,11 +272,14 @@ export function forecastOccurrences(
   }
 
   return {
+    today,
     through,
+    lookaheadThrough: expandThrough,
     opening: balance,
     closing: running,
     low: lowest,
     timeline,
+    lookaheadTimeline: all.rows,
     days,
     months,
     paydays,

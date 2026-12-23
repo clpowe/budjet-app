@@ -3,7 +3,12 @@ import { mutation, query, type QueryCtx, type MutationCtx } from "./_generated/s
 import type { Doc, Id } from "./_generated/dataModel";
 import { requireHouseholdMember, requireHouseholdDoc } from "./lib/household_access";
 import { assertNotFutureLocalDate } from "./lib/local_date_validation";
-import { defaultPaydays, paydayDate, type Preferences } from "../shared/utils/paydays";
+import {
+  defaultPaydays,
+  paydayDate,
+  type PaydayRecord,
+  type Preferences,
+} from "../shared/utils/paydays";
 import {
   transactionFields,
   paydayFields,
@@ -172,26 +177,42 @@ function plansFor(ctx: QueryCtx, household: Doc<"households">) {
     )
     .take(MAX_BILL_PLANS);
 }
-/** Open series as they should be read: review decisions applied, stored rows untouched. */
+/**
+ * Open series as they should be read: review decisions applied, stored rows
+ * untouched. `incomplete` is judged on stored rows, before review drops any: undo
+ * can restore one-offs past the cap.
+ */
 async function forecastPlans(
   ctx: QueryCtx,
   household: Doc<"households">,
   baseline: Baseline | null,
 ) {
-  const plans = await plansFor(ctx, household);
-  if (!baseline) return plans;
-  const result: Doc<"billPlans">[] = [];
-  for (const plan of plans) {
+  const rows = await ctx.db
+    .query("billPlans")
+    .withIndex("by_household_and_closed", (q) =>
+      q.eq("householdId", household._id).eq("closed", undefined),
+    )
+    .take(MAX_BILL_PLANS + 1);
+  const incomplete = rows.length > MAX_BILL_PLANS;
+  const stored = rows.slice(0, MAX_BILL_PLANS);
+  if (!baseline) return { plans: stored, incomplete };
+  const plans: Doc<"billPlans">[] = [];
+  for (const plan of stored) {
     const effective = await effectivePlan(ctx, baseline, plan);
-    if (effective) result.push(effective.plan);
+    if (effective) plans.push(effective.plan);
   }
-  return result;
+  return { plans, incomplete };
+}
+
+/** A stored slot's date, derived afresh while the household has not fixed one. */
+function slotDate(day: Doc<"billPaydays">, preferences: Preferences) {
+  return day.floating && day.amount === undefined ? paydayDate(day.key, preferences) : day.date;
 }
 
 /** The date a review gave this payday, until the household moves or confirms it itself. */
 async function reviewedPayday(ctx: QueryCtx, baseline: Baseline | null, day: Doc<"billPaydays">) {
   const item = baseline?.paydays.get(day._id);
-  if (!item || day.amount !== undefined || day.date !== item.sourceDate) return null;
+  if (!item || day.planned || day.amount !== undefined || day.date !== item.sourceDate) return null;
   // Found by payday, not date: a move is dated when it was made, and moving back onto
   // the reviewed date must not bring the review decision back.
   const moved = await ctx.db
@@ -225,11 +246,16 @@ async function fundingRecords(
   ctx: QueryCtx,
   baseline: Baseline | null,
   days: Doc<"billPaydays">[],
+  preferences: Preferences,
 ) {
-  const records = new Map<string, { key: string; date: string; amount?: bigint }>();
+  const records = new Map<string, PaydayRecord>();
   for (const day of days) {
-    const { date, amount } = (await reviewedPayday(ctx, baseline, day)) ?? day;
-    records.set(day.key, { key: day.key, date, amount });
+    const { date, amount } = (await reviewedPayday(ctx, baseline, day)) ?? {
+      date: slotDate(day, preferences),
+      amount: day.amount,
+    };
+    const { key, expected, skipped } = day;
+    records.set(key, { key, date, amount, expected, skipped });
   }
   // A linked deposit is already in the balance, so its payday must not be projected again.
   // It outranks a reviewed exclusion, but never a stored confirmation.
@@ -279,13 +305,15 @@ export const view = query({
         ),
       ),
       exceptions: v.optional(v.array(exceptionValidator)),
+      /** Open series were left out of `plans`, so anything derived from them may understate. */
+      plansIncomplete: v.optional(v.boolean()),
     }),
   ),
   handler: async (ctx, { limit }) => {
     const { household, account } = await accountFor(ctx);
     if (!account) return null;
     const baseline = await baselineFor(ctx, household);
-    const plans = await forecastPlans(ctx, household, baseline);
+    const { plans, incomplete } = await forecastPlans(ctx, household, baseline);
     const posted = await ctx.db
       .query("billActivity")
       .withIndex("by_household_and_date", (q) => q.eq("householdId", household._id))
@@ -333,14 +361,16 @@ export const view = query({
     const funding = {
       preferences: preferencesFor(account),
       since: getLocalDateKey(creationTime, getEffectiveTimeZone(household, creationTime)),
-      records: await fundingRecords(ctx, baseline, days),
+      records: await fundingRecords(ctx, baseline, days, preferencesFor(account)),
     };
     // Typed optional so clients built against the legacy shape stay valid.
     const protectedState: {
       accountVersion?: number;
       rollout?: "legacy" | "migrating" | "review" | "active" | "paused";
       exceptions?: Doc<"billExceptions">[];
+      plansIncomplete?: boolean;
     } = {
+      plansIncomplete: incomplete,
       accountVersion: account.version ?? 0,
       rollout: rollout?.status ?? "legacy",
       exceptions,
@@ -407,8 +437,9 @@ export const checkpointReview = query({
     const isDue = (item: Schedule) =>
       item.date ? item.date <= checkpoint.date : item.month <= month;
     const unresolved = [];
-    let incomplete = false;
-    for (const plan of await forecastPlans(ctx, household, await baselineFor(ctx, household))) {
+    const open = await forecastPlans(ctx, household, await baselineFor(ctx, household));
+    let { incomplete } = open;
+    for (const plan of open.plans) {
       const exceptions = await exceptionsFor(ctx, plan);
       const cursor = plan.slot ?? 0;
       const lastException = Math.max(cursor, ...exceptions.map((row) => row.slot));
@@ -1324,6 +1355,118 @@ export const preferences = mutation({
   },
 });
 
+const PAYDAY_KEY = /^20[0-9]{2}-(0[1-9]|1[012])-[12]$/;
+
+/** A payday slot as the household currently sees it, before a write changes it. */
+async function paydaySlot(
+  ctx: QueryCtx,
+  write: BillWrite,
+  account: Doc<"billAccounts">,
+  key: string,
+) {
+  const record = await ctx.db
+    .query("billPaydays")
+    .withIndex("by_household_and_key", (q) =>
+      q.eq("householdId", write.household._id).eq("key", key),
+    )
+    .unique();
+  const baseline = write.active ? await baselineFor(ctx, write.household) : null;
+  const reviewed = record ? await reviewedPayday(ctx, baseline, record) : null;
+  const preferences = preferencesFor(account);
+  return {
+    record,
+    scheduled:
+      reviewed?.date ?? (record ? slotDate(record, preferences) : paydayDate(key, preferences)),
+    confirmed: record?.amount !== undefined || (await linkedDeposits(ctx, baseline)).has(key),
+  };
+}
+
+/**
+ * Plans one payday slot: its own expected deposit, or no deposit at all. Moves no
+ * money and leaves the default deposit alone.
+ */
+export const planPayday = mutation({
+  args: {
+    protect: protection,
+    key: v.string(),
+    /** The date the caller sees, so a moved payday is not planned blind. */
+    expected: v.string(),
+    change: v.union(
+      /** A null amount returns the slot to the default. */
+      v.object({ type: v.literal("expect"), amount: v.union(v.null(), v.int64()) }),
+      v.object({ type: v.literal("skip") }),
+      v.object({ type: v.literal("restore") }),
+    ),
+  },
+  returns: v.null(),
+  handler: async (ctx, { protect, ...args }) => {
+    const { key, expected, change } = args;
+    const { account, household, user } = await accountFor(ctx);
+    if (!account || !PAYDAY_KEY.test(key)) throw Error("Invalid payday");
+    const write = await beginWrite(ctx, {
+      household,
+      user,
+      account,
+      operation: "planPayday",
+      args: { ...args, protect },
+      protect,
+    });
+    if (!write) return null;
+    if (!write.active) throw Error("Bill review is not active");
+    const { record, scheduled, confirmed } = await paydaySlot(ctx, write, account, key);
+    if (confirmed || expected !== scheduled) throw Error("Payday changed");
+    // A new slot from before the account opened would read as a missed payday.
+    const openedAt = Math.floor(account._creationTime);
+    const opened = getLocalDateKey(openedAt, getEffectiveTimeZone(household, openedAt));
+    if (!record && scheduled < opened) throw Error("Invalid payday");
+    let override = record?.expected;
+    let skipped = record?.skipped ?? false;
+    if (change.type === "expect") {
+      if (skipped) throw Error("Payday skipped");
+      if (change.amount !== null && change.amount < 0n) throw Error("Invalid deposit");
+      const next = change.amount ?? undefined;
+      if (next === override) throw Error("Nothing to change");
+      override = next;
+    } else {
+      if (skipped === (change.type === "skip")) throw Error("Nothing to change");
+      skipped = change.type === "skip";
+    }
+    const fields = {
+      householdId: household._id,
+      key,
+      date: scheduled,
+      expected: override,
+      skipped: skipped || undefined,
+      planned: true,
+      // Planning an amount or a skip chooses no date.
+      floating: record ? record.floating : true,
+    };
+    if (record) await ctx.db.replace("billPaydays", record._id, fields);
+    else await ctx.db.insert("billPaydays", fields);
+    await appendActivity(
+      ctx,
+      write,
+      {
+        name: "Payday deposit",
+        notes: "Payday · " + scheduled,
+        date: localToday(household, write.now),
+        amount: 0n,
+        included: false,
+        revision: 0,
+        paydayKey: key,
+      },
+      {
+        actionType: `payday_${change.type}`,
+        impact: 0n,
+        faceAmount: override ?? preferencesFor(account).deposit,
+        originalDate: scheduled,
+      },
+    );
+    await finishWrite(ctx, write, account._id);
+    return null;
+  },
+});
+
 export const updatePayday = mutation({
   args: {
     protect: v.optional(protection),
@@ -1336,7 +1479,7 @@ export const updatePayday = mutation({
   handler: async (ctx, { protect, ...args }) => {
     const { key, expected, date, amount } = args;
     const { account, household, user } = await accountFor(ctx);
-    if (!account || !/^20[0-9]{2}-(0[1-9]|1[012])-[12]$/.test(key)) throw Error("Invalid payday");
+    if (!account || !PAYDAY_KEY.test(key)) throw Error("Invalid payday");
     const write = await beginWrite(ctx, {
       household,
       user,
@@ -1348,19 +1491,9 @@ export const updatePayday = mutation({
     if (!write) return null;
     checkDate(date);
     const householdId = household._id;
-    const record = await ctx.db
-      .query("billPaydays")
-      .withIndex("by_household_and_key", (q) => q.eq("householdId", householdId).eq("key", key))
-      .unique();
-    const baseline = write.active ? await baselineFor(ctx, household) : null;
-    const reviewed = record ? await reviewedPayday(ctx, baseline, record) : null;
-    const scheduled = reviewed?.date ?? record?.date ?? paydayDate(key, preferencesFor(account));
-    if (
-      record?.amount !== undefined ||
-      expected !== scheduled ||
-      (await linkedDeposits(ctx, baseline)).has(key)
-    )
-      throw Error("Payday changed");
+    const { record, scheduled, confirmed } = await paydaySlot(ctx, write, account, key);
+    if (confirmed || expected !== scheduled) throw Error("Payday changed");
+    if (record?.skipped) throw Error("Payday skipped");
     const entry = {
       name: "Payday deposit",
       paydayKey: key,
@@ -1399,7 +1532,24 @@ export const updatePayday = mutation({
           { actionType: "payday_move", impact: 0n, dueDate: date, ...audit },
         );
     }
-    const fields = { key, date: amount === undefined ? date : scheduled, amount, householdId };
+    const override = record?.expected;
+    const fields = {
+      householdId,
+      key,
+      date: amount === undefined ? date : scheduled,
+      amount,
+      planned: record?.planned,
+      // A move fixes the date. A confirmation remembers whether reversing it should float again.
+      floating:
+        amount === undefined ? undefined : record ? record.floating : write.active || undefined,
+      // A move keeps the override. A confirmation locks what was expected at this moment.
+      ...(amount === undefined
+        ? { expected: override }
+        : write.active && {
+            expected: override ?? preferencesFor(account).deposit,
+            overridden: override === undefined ? undefined : true,
+          }),
+    };
     if (record) await ctx.db.replace("billPaydays", record._id, fields);
     else await ctx.db.insert("billPaydays", fields);
     await finishWrite(ctx, write, account._id);
@@ -1441,14 +1591,16 @@ export const revisePosted = mutation({
     if (item.originalId) throw Error("Correct the original transaction");
     const current = state ?? item;
     if ((current.revision ?? 0) !== revision || state?.removed) throw Error("Transaction changed");
+    // A confirmed $0 deposit is still an actual, so a later one must be able to replace it.
+    const deposit = write.active && item.actionType === "payday_confirm";
     // Schedule edits, skips and the like never moved money.
-    if (!current.amount && item.actionType && item.actionType !== "opening")
+    if (!current.amount && item.actionType && item.actionType !== "opening" && !deposit)
       throw Error("Nothing to correct");
     if (changes) {
       checkPostingDate(household, changes.date, write.now, "Invalid transaction");
       if (
         !validBillText(changes.name, changes.notes) ||
-        !changes.amount ||
+        (!changes.amount && !deposit) ||
         (item.included && changes.amount > 0n)
       )
         throw Error("Invalid transaction");
@@ -1467,8 +1619,15 @@ export const revisePosted = mutation({
         .unique();
       if (day && day.amount === current.amount && (paydayKey || day.date === legacyDate)) {
         if (changes && changes.amount < 0n) throw Error("Expected a deposit");
-        // Removing a confirmation reopens the original payday, including any date override.
-        await ctx.db.patch("billPaydays", day._id, { amount: changes?.amount });
+        // Removing a confirmation reopens the original payday, including any date or
+        // amount override. A correction keeps what was expected.
+        await ctx.db.patch("billPaydays", day._id, {
+          amount: changes?.amount,
+          ...(!changes && {
+            expected: day.overridden ? day.expected : undefined,
+            overridden: undefined,
+          }),
+        });
         paydayKey = key;
       } else if (link && day?.amount === undefined) {
         // The link alone confirms this payday, so it follows the transaction.
@@ -1832,10 +1991,8 @@ async function fundingFor(
     .withIndex("by_household_and_key", (q) => q.eq("householdId", household._id))
     .take(MAX_PAYDAYS + 1);
   if (days.length > MAX_PAYDAYS) throw Error("Too many paydays");
-  return {
-    preferences: preferencesFor(account),
-    records: await fundingRecords(ctx, baseline, days),
-  };
+  const preferences = preferencesFor(account);
+  return { preferences, records: await fundingRecords(ctx, baseline, days, preferences) };
 }
 
 const undoOutcome = v.object({ impact: v.int64(), balance: v.int64() });

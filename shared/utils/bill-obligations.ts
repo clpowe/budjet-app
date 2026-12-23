@@ -968,6 +968,8 @@ export function markObligationWriteConflict<TPlanId extends string = string>(
  * Reconciles existing selections against a refreshed `ObligationsSnapshot`.
  *
  * - Preserves selections for obligations that still exist, updating them to the refreshed revision/fields.
+ * - Invalidates `balance` to unknown (`undefined`) when `accountVersion` changes without an explicit
+ *   `options.nextBalance`, preventing stale balances from carrying across account versions.
  * - Flags removed, pending-covered, incomplete-missing, and changed obligations in `conflicts`.
  * - Preserves earlier unacknowledged conflicts across back-to-back refreshes.
  * - Requires explicit reconfirmation via `reconfirmObligationSelection` whenever any selected item
@@ -995,13 +997,16 @@ export function reconcileObligationSelection<TPlanId extends string = string>(
   const hasServerConflicts = (options.serverConflicts?.length ?? 0) > 0;
   const afterWriteConflict = options.afterWriteConflict === true || hasServerConflicts;
 
-  const nextBalance = options.nextBalance ?? state.balance;
+  const snapshotVersionChanged = nextSnapshot.accountVersion !== state.accountVersion;
+  const nextBalance =
+    options.nextBalance !== undefined
+      ? options.nextBalance
+      : snapshotVersionChanged
+        ? undefined
+        : state.balance;
   const hadSelection = state.selectedKeys.length > 0;
   const versionChanged = nextSnapshot.accountVersion !== state.confirmedAccountVersion;
-  const balanceChanged =
-    nextBalance !== undefined &&
-    state.confirmedBalance !== undefined &&
-    nextBalance !== state.confirmedBalance;
+  const balanceChanged = nextBalance !== undefined && nextBalance !== state.confirmedBalance;
 
   const preservedKeys: ObligationKey[] = [];
   const nextCurrentSnapshots: Record<ObligationKey, BillObligation<TPlanId>> = {};

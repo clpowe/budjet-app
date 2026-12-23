@@ -12,7 +12,29 @@ export const paydaySettings = v.object({
 export const storedPaydaySettings = paydaySettings
   .omit("deposit")
   .extend({ deposit: v.optional(v.int64()) });
-export const paydayFields = { key: v.string(), date: v.string(), amount: v.optional(v.int64()) };
+/** One payday slot as clients read it. */
+export const paydayFields = {
+  key: v.string(),
+  date: v.string(),
+  /** The recorded actual. Present once confirmed. */
+  amount: v.optional(v.int64()),
+  /** Before confirmation, this slot's override. After, what was expected when confirmed. */
+  expected: v.optional(v.int64()),
+  /** The household expects nothing from this slot. */
+  skipped: v.optional(v.boolean()),
+};
+export const storedPaydayFields = {
+  ...paydayFields,
+  /** Confirmed only: `expected` was an override, so reversing the deposit restores it. */
+  overridden: v.optional(v.boolean()),
+  /** The household planned this slot itself, so a review decision no longer applies. */
+  planned: v.optional(v.boolean()),
+  /**
+   * Nobody chose `date`: while unconfirmed the slot follows the pay day settings.
+   * Absent on older rows and explicit moves, whose date stays put.
+   */
+  floating: v.optional(v.boolean()),
+};
 export const planFields = {
   name: v.string(),
   notes: v.string(),
@@ -78,6 +100,9 @@ export const actionType = v.union(
   v.literal("pending_release"),
   v.literal("payday_move"),
   v.literal("payday_confirm"),
+  v.literal("payday_expect"),
+  v.literal("payday_skip"),
+  v.literal("payday_restore"),
   v.literal("preferences"),
   v.literal("correction"),
   v.literal("reversal"),

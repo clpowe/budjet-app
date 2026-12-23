@@ -6,7 +6,7 @@ import {
   activityFields,
   factFields,
   transactionFields,
-  paydayFields,
+  storedPaydayFields,
   storedPaydaySettings,
 } from "./lib/bill_fields";
 import { migrationTables } from "./lib/migrationTables";
@@ -50,7 +50,7 @@ export default defineSchema({
     accountVersion: v.number(),
     recordedAt: v.number(),
   }).index("by_householdId_and_requestId", ["householdId", "requestId"]),
-  billPaydays: defineTable({ householdId: v.id("households"), ...paydayFields }).index(
+  billPaydays: defineTable({ householdId: v.id("households"), ...storedPaydayFields }).index(
     "by_household_and_key",
     ["householdId", "key"],
   ),

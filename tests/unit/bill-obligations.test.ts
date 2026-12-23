@@ -866,6 +866,208 @@ describe("conflict recovery, stale-version preservation, and explicit reconfirma
     expect(reconciled.reconfirmReasons).toEqual([]);
   });
 
+  it("invalidates stale balance to unknown when accountVersion changes without nextBalance and blocks toggle/reconfirm/args bypass", () => {
+    const bill = makeObligation({
+      planId: "plan-rent",
+      seriesId: "rent",
+      slot: 0,
+      revision: 1,
+      date: "2026-12-01",
+      amount: 1_000n,
+    });
+    const other = makeObligation({
+      planId: "plan-water",
+      seriesId: "water",
+      slot: 0,
+      revision: 1,
+      date: "2026-12-05",
+      amount: 500n,
+    });
+
+    // Select 1_000 at balance 10_000 (v1): preview shows 9_000 and canCommit: true.
+    const v1 = makeSnapshot([bill, other], { accountVersion: 1 });
+    const initial = createObligationSelection(v1, {
+      balance: 10_000n,
+      action: "paid",
+      initialKeys: ["rent:0"],
+    });
+    expect(previewObligationResolution(initial)).toMatchObject({
+      currentBalance: 10_000n,
+      resultingBalance: 9_000n,
+      canCommit: true,
+    });
+
+    // Balance is corrected on the server to 5_000 (v2), then refreshed without nextBalance.
+    const v2 = makeSnapshot([bill, other], { accountVersion: 2 });
+    const reconciled = reconcileObligationSelection(initial, v2);
+    expect(reconciled.accountVersion).toBe(2);
+    expect(reconciled.confirmedAccountVersion).toBe(1);
+    expect(reconciled.balance).toBeUndefined();
+    expect(reconciled.confirmedBalance).toBe(10_000n);
+    expect(reconciled.requiresReconfirm).toBe(true);
+    expect(reconciled.reconfirmReasons).toContain("account_changed");
+    expect(previewObligationResolution(reconciled)).toMatchObject({
+      currentBalance: null,
+      resultingBalance: null,
+      canCommit: false,
+    });
+    expect(buildResolveObligationsArgs(reconciled, { requestId: "req-v2-unconfirmed" })).toEqual({
+      ok: false,
+      reason: "reconfirm_required",
+    });
+    expect(
+      buildResolveObligationsArgs(reconciled, {
+        requestId: "req-v2-override-unconfirmed",
+        currentBalance: 5_000n,
+      }),
+    ).toEqual({
+      ok: false,
+      reason: "reconfirm_required",
+    });
+
+    // Reconfirming without a refreshed balance must NOT show stale 9_000 or allow commit.
+    const reconfirmedWithoutBalance = reconfirmObligationSelection(reconciled);
+    expect(reconfirmedWithoutBalance.balance).toBeUndefined();
+    expect(reconfirmedWithoutBalance.confirmedBalance).toBeUndefined();
+    expect(previewObligationResolution(reconfirmedWithoutBalance)).toMatchObject({
+      currentBalance: null,
+      resultingBalance: null,
+      canCommit: false,
+    });
+    expect(
+      buildResolveObligationsArgs(reconfirmedWithoutBalance, {
+        requestId: "req-v2-no-balance",
+      }),
+    ).toEqual({
+      ok: false,
+      reason: "missing_balance",
+    });
+
+    // When the real balance (5_000) arrives later at v2, reconfirmation is required before commit.
+    const balanceLoadedAfterReconfirm = reconcileObligationSelection(
+      reconfirmedWithoutBalance,
+      v2,
+      { nextBalance: 5_000n },
+    );
+    expect(balanceLoadedAfterReconfirm.balance).toBe(5_000n);
+    expect(balanceLoadedAfterReconfirm.requiresReconfirm).toBe(true);
+    expect(balanceLoadedAfterReconfirm.reconfirmReasons).toContain("balance_changed");
+    expect(previewObligationResolution(balanceLoadedAfterReconfirm)).toMatchObject({
+      currentBalance: 5_000n,
+      resultingBalance: 4_000n,
+      canCommit: false,
+    });
+    expect(
+      buildResolveObligationsArgs(balanceLoadedAfterReconfirm, {
+        requestId: "req-v2-balance-unconfirmed",
+      }),
+    ).toEqual({
+      ok: false,
+      reason: "reconfirm_required",
+    });
+
+    // Direct refresh with nextBalance: 5_000 after invalidation requires reconfirm and resolves to 4_000.
+    const refreshedWithBalance = reconcileObligationSelection(reconciled, v2, {
+      nextBalance: 5_000n,
+    });
+    expect(refreshedWithBalance.balance).toBe(5_000n);
+    expect(refreshedWithBalance.requiresReconfirm).toBe(true);
+    expect(refreshedWithBalance.reconfirmReasons).toContain("account_changed");
+    expect(refreshedWithBalance.reconfirmReasons).toContain("balance_changed");
+    const ready = reconfirmObligationSelection(refreshedWithBalance);
+    expect(previewObligationResolution(ready)).toMatchObject({
+      currentBalance: 5_000n,
+      resultingBalance: 4_000n,
+      canCommit: true,
+    });
+    expect(buildResolveObligationsArgs(ready, { requestId: "req-v2-ready" })).toEqual({
+      ok: true,
+      args: {
+        protect: { requestId: "req-v2-ready", accountVersion: 2 },
+        items: [{ planId: "plan-rent", slot: 0, revision: 1 }],
+        action: "paid",
+      },
+    });
+
+    // Toggling across a version change without nextBalance cannot retain the stale balance.
+    const toggledWithSelection = toggleObligationSelection(initial, v2, "water:0");
+    expect(toggledWithSelection.state.balance).toBeUndefined();
+    expect(toggledWithSelection.state.requiresReconfirm).toBe(true);
+    expect(previewObligationResolution(toggledWithSelection.state)).toMatchObject({
+      currentBalance: null,
+      resultingBalance: null,
+      canCommit: false,
+    });
+    expect(
+      buildResolveObligationsArgs(toggledWithSelection.state, {
+        requestId: "req-toggle-stale",
+      }),
+    ).toEqual({
+      ok: false,
+      reason: "reconfirm_required",
+    });
+    expect(
+      buildResolveObligationsArgs(reconfirmObligationSelection(toggledWithSelection.state), {
+        requestId: "req-toggle-reconfirmed",
+      }),
+    ).toEqual({
+      ok: false,
+      reason: "missing_balance",
+    });
+
+    // selectOldestObligations across a version change without nextBalance also invalidates balance.
+    const oldestWithSelection = selectOldestObligations(initial, v2);
+    expect(oldestWithSelection.state.balance).toBeUndefined();
+    expect(oldestWithSelection.state.requiresReconfirm).toBe(true);
+    expect(
+      buildResolveObligationsArgs(reconfirmObligationSelection(oldestWithSelection.state), {
+        requestId: "req-oldest-reconfirmed",
+      }),
+    ).toEqual({
+      ok: false,
+      reason: "missing_balance",
+    });
+
+    // Empty selection across a version change without nextBalance clears stale balance without spurious reconfirm.
+    const emptyV1 = createObligationSelection(v1, { balance: 10_000n });
+    const emptyV2 = reconcileObligationSelection(emptyV1, v2);
+    expect(emptyV2.balance).toBeUndefined();
+    expect(emptyV2.confirmedBalance).toBeUndefined();
+    expect(emptyV2.requiresReconfirm).toBe(false);
+    const toggledAfterEmpty = toggleObligationSelection(emptyV1, v2, "rent:0");
+    expect(toggledAfterEmpty.state.balance).toBeUndefined();
+    expect(previewObligationResolution(toggledAfterEmpty.state)).toMatchObject({
+      currentBalance: null,
+      resultingBalance: null,
+      canCommit: false,
+    });
+    expect(
+      buildResolveObligationsArgs(toggledAfterEmpty.state, { requestId: "req-empty-toggle" }),
+    ).toEqual({
+      ok: false,
+      reason: "missing_balance",
+    });
+    const oldestAfterEmpty = selectOldestObligations(emptyV1, v2);
+    expect(oldestAfterEmpty.state.balance).toBeUndefined();
+    expect(
+      buildResolveObligationsArgs(oldestAfterEmpty.state, { requestId: "req-empty-oldest" }),
+    ).toEqual({
+      ok: false,
+      reason: "missing_balance",
+    });
+
+    // Same-version refresh without nextBalance retains known balance, and explicit nextBalance: 0n is kept across version changes.
+    const sameVersionRefresh = reconcileObligationSelection(initial, v1);
+    expect(sameVersionRefresh.balance).toBe(10_000n);
+    expect(sameVersionRefresh.requiresReconfirm).toBe(false);
+    const zeroAtV2 = reconcileObligationSelection(initial, v2, { nextBalance: 0n });
+    expect(zeroAtV2.balance).toBe(0n);
+    expect(zeroAtV2.requiresReconfirm).toBe(true);
+    expect(zeroAtV2.reconfirmReasons).toContain("balance_changed");
+    const zeroSameVersion = reconcileObligationSelection(zeroAtV2, v2);
+    expect(zeroSameVersion.balance).toBe(0n);
+  });
+
   it("flags resolveObligations server conflict payloads immediately and refines them after refresh", () => {
     const rent = makeObligation({
       planId: "plan-rent",

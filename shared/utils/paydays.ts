@@ -9,7 +9,16 @@ export const defaultPaydays = {
   deposit: 270_000n,
 };
 export type Preferences = typeof defaultPaydays;
-export type PaydayRecord = { key: string; date: string; amount?: bigint };
+export type PaydayRecord = {
+  key: string;
+  date: string;
+  /** The recorded actual. Present once confirmed. */
+  amount?: bigint;
+  /** This slot's override, or once confirmed what was expected then. Absent means the default. */
+  expected?: bigint;
+  /** Nothing is expected from this slot. */
+  skipped?: boolean;
+};
 export interface Funding {
   preferences: Preferences;
   since: string;
@@ -68,6 +77,7 @@ export interface ProjectedPayday extends PaydayRecord {
 }
 
 // Both inputs are chronological. Confirmed transfers are already in the account balance.
+// A skipped slot is dropped, so its bills fall in the period before it.
 export function projectPaydays(
   slots: PaydayRecord[],
   events: { date: string; amount: bigint }[],
@@ -76,12 +86,13 @@ export function projectPaydays(
   depositCents: bigint,
 ): ProjectedPayday[] {
   const projections: ProjectedPayday[] = [];
+  const expected = slots.filter((slot) => !slot.skipped);
   let running = balance;
   let index = 0;
   // The final slot supplies the exclusive end of the last complete pay period.
-  for (let i = 0; i + 1 < slots.length; i++) {
-    const slot = slots[i]!;
-    const next = slots[i + 1]!;
+  for (let i = 0; i + 1 < expected.length; i++) {
+    const slot = expected[i]!;
+    const next = expected[i + 1]!;
     while (index < events.length && events[index]!.date < slot.date) {
       running += events[index++]!.amount;
     }
@@ -95,7 +106,7 @@ export function projectPaydays(
       if (running < lowest) lowest = running;
     }
     const late = slot.date < today;
-    const projectedAmount = late ? 0n : depositCents;
+    const projectedAmount = late ? 0n : (slot.expected ?? depositCents);
     running += projectedAmount;
     projections.push({
       ...slot,

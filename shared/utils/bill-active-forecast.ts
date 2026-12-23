@@ -3,9 +3,25 @@
  * stored series the same way the server does and writes nothing.
  */
 import { forecastOccurrences, type Forecast } from "./bill-forecast";
+import {
+  applyPaydayAdjustment,
+  diffGuidance,
+  paydayGuidance,
+  type BillAdjustmentPreviewInput,
+  type ForecastStatus,
+  type GuidancePreviewDelta,
+  type PaydayAdjustmentPreviewInput,
+  type PaydayGuidance,
+} from "./bill-payday-guidance";
 import type { ExpandedOccurrence } from "./bill-schedule";
 import { isReimbursement } from "./bills";
-import { unresolvedOccurrences, type SeriesException, type SeriesPlan } from "./bill-occurrences";
+import {
+  scheduleFacts,
+  unresolvedOccurrences,
+  type SeriesException,
+  type SeriesPlan,
+} from "./bill-occurrences";
+import { addLocalDays } from "./local-date";
 import type { Funding } from "./paydays";
 import { Temporal } from "./temporal";
 
@@ -31,6 +47,8 @@ export interface ActiveBillsView {
   plans: readonly ActivePlan[];
   exceptions?: readonly (SeriesException & { planId: string })[];
   rollout?: string;
+  /** Explicit server flag when open plans were truncated before filtering. */
+  plansIncomplete?: boolean;
 }
 
 export interface ActiveOccurrence {
@@ -85,6 +103,8 @@ export interface ActiveForecast extends Forecast {
   unassigned: ActivePlan[];
   /** Anything here means the figures may understate what is owed. */
   incomplete: IncompleteReason[];
+  /** Payday recommendations, today's availability, shortfalls and longer-term risks. */
+  guidance: PaydayGuidance;
 }
 
 export interface ActiveForecastOptions {
@@ -92,11 +112,18 @@ export interface ActiveForecastOptions {
   months?: number;
   /** `YYYY-MM` for `selected`. Defaults to today's month. */
   month?: string;
+  /** Explicit cushion target in cents. Defaults to `view.funding?.preferences.cushion ?? 0n`. */
+  cushion?: bigint;
+}
+
+export interface GuidancePreview {
+  before: ActiveForecast;
+  after: ActiveForecast;
+  delta: GuidancePreviewDelta;
 }
 
 /** Months expanded past the horizon, enough to cover the forecast's own lookahead. */
 const SPARE_MONTHS = 3;
-const LOOKAHEAD_MONTHS = 2;
 
 const total = (items: readonly ActiveOccurrence[]) =>
   items.reduce((sum, item) => sum - item.amount, 0n);
@@ -104,7 +131,11 @@ const total = (items: readonly ActiveOccurrence[]) =>
 export function activeForecast(
   view: ActiveBillsView,
   today: string,
-  { months = 12, month = today.slice(0, 7) }: ActiveForecastOptions = {},
+  {
+    months = 12,
+    month = today.slice(0, 7),
+    cushion = view.funding?.preferences.cushion ?? 0n,
+  }: ActiveForecastOptions = {},
 ): ActiveForecast {
   const { balance, funding } = view;
   const expandThrough = Temporal.PlainDate.from(today)
@@ -172,10 +203,7 @@ export function activeForecast(
   const forecast = forecastOccurrences({ today, balance, funding, months }, expanded);
 
   // Trimmed to what the forecast read, so a longer horizon only appends.
-  const end = Temporal.PlainDate.from(forecast.through)
-    .add({ months: LOOKAHEAD_MONTHS })
-    .toString();
-  const known = occurrences.filter((item) => item.date < end);
+  const known = occurrences.filter((item) => item.date < forecast.lookaheadThrough);
 
   if (month >= forecast.through.slice(0, 7))
     throw new RangeError("Selected month is past the forecast horizon");
@@ -186,9 +214,12 @@ export function activeForecast(
 
   const incomplete: IncompleteReason[] = [];
   if (view.rollout !== "active") incomplete.push("not-active");
-  if (view.plans.length >= VIEW_PLAN_LIMIT) incomplete.push("plan-limit");
+  if (view.plansIncomplete ?? view.plans.length >= VIEW_PLAN_LIMIT) incomplete.push("plan-limit");
   if (truncated) incomplete.push("series-limit");
   if (unassigned.length) incomplete.push("unassigned");
+
+  const names = new Map(known.map((item) => [item.id, item.name]));
+  const guidance = paydayGuidance(forecast, { cushion, funding, month, incomplete, names });
 
   return {
     ...forecast,
@@ -203,7 +234,94 @@ export function activeForecast(
     },
     unassigned,
     incomplete,
+    guidance,
   };
+}
+
+/** Previews adjusting a single payday slot without mutating `view` or changing defaults. */
+export function previewPaydayAdjustment(
+  view: ActiveBillsView,
+  today: string,
+  cushion: bigint,
+  adjustment: PaydayAdjustmentPreviewInput,
+  options: Omit<ActiveForecastOptions, "cushion"> = {},
+): GuidancePreview {
+  if (!view.funding)
+    throw new Error("Funding settings are required to preview a payday adjustment");
+  const before = activeForecast(view, today, { ...options, cushion });
+  const after = activeForecast(
+    { ...view, funding: applyPaydayAdjustment(view.funding, adjustment) },
+    today,
+    { ...options, cushion },
+  );
+  return { before, after, delta: diffGuidance(before.guidance, after.guidance) };
+}
+
+/** Previews moving, editing or resolving one bill occurrence without mutating `view`. */
+export function previewBillAdjustment(
+  view: ActiveBillsView,
+  today: string,
+  cushion: bigint,
+  adjustment: BillAdjustmentPreviewInput,
+  options: Omit<ActiveForecastOptions, "cushion"> = {},
+): GuidancePreview {
+  const plan = view.plans.find((item) => item._id === adjustment.planId);
+  if (!plan) throw new Error("Bill plan not found");
+  const before = activeForecast(view, today, { ...options, cushion });
+
+  let adjusted: ActiveBillsView;
+  if (adjustment.resolve) {
+    const resolvedSlots = plan.resolvedSlots?.includes(adjustment.slot)
+      ? plan.resolvedSlots
+      : [...(plan.resolvedSlots ?? []), adjustment.slot].sort((a, b) => a - b);
+    adjusted = {
+      ...view,
+      plans: view.plans.map((item) =>
+        item._id === adjustment.planId ? { ...item, resolvedSlots } : item,
+      ),
+    };
+  } else {
+    const existing = view.exceptions?.find(
+      (row) =>
+        row.planId === adjustment.planId && row.slot === adjustment.slot && row.kind === "this",
+    );
+    const current = before.occurrences.find(
+      (item) => item.planId === adjustment.planId && item.slot === adjustment.slot,
+    );
+    // The series facts carry the cursor's date, which is wrong for any other slot.
+    if (!current && !existing && adjustment.date === undefined)
+      throw new Error("Bill occurrence is outside the forecast");
+    const base = existing?.facts ?? scheduleFacts(plan);
+    if (adjustment.date !== undefined) addLocalDays(adjustment.date, 0);
+    const date = adjustment.date ?? current?.date ?? base.date;
+    const facts = {
+      ...base,
+      date,
+      month: date ? date.slice(0, 7) : base.month,
+      amount: adjustment.amount ?? current?.amount ?? base.amount,
+    };
+    const nextException = {
+      planId: adjustment.planId,
+      slot: adjustment.slot,
+      kind: "this" as const,
+      facts,
+    };
+    const exceptions = [
+      ...(view.exceptions ?? []).filter(
+        (row) =>
+          !(
+            row.planId === adjustment.planId &&
+            row.slot === adjustment.slot &&
+            row.kind === "this"
+          ),
+      ),
+      nextException,
+    ];
+    adjusted = { ...view, exceptions };
+  }
+
+  const after = activeForecast(adjusted, today, { ...options, cushion });
+  return { before, after, delta: diffGuidance(before.guidance, after.guidance) };
 }
 
 /** An incomplete forecast is never reported as funded, whatever its low. */
@@ -211,7 +329,8 @@ export function forecastStatus(
   low: bigint,
   cushion: bigint,
   incomplete: readonly IncompleteReason[],
-) {
+): ForecastStatus {
+  if (cushion < 0n) throw new RangeError("Cushion must be non-negative");
   if (incomplete.length) return "incomplete";
   if (low < 0n) return "shortfall";
   return low < cushion ? "below-cushion" : "funded";
