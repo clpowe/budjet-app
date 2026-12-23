@@ -790,3 +790,28 @@ test.each(["confirm", "skip"] as const)("%s deletes a one-off plan", async (type
     plans: [],
   });
 });
+
+test("funding since uses the time zone in effect when the account was created", async () => {
+  vi.useFakeTimers();
+  // The pending zone took effect before the account existed, but nothing promotes it into `timeZone`.
+  const cutover = Date.UTC(2026, 2, 10);
+  // 2026-03-11T03:00Z is still 2026-03-10 in America/New_York but already 2026-03-11 in UTC.
+  vi.setSystemTime(Date.UTC(2026, 2, 11, 3));
+
+  const t = convexTest(schema, modules);
+  await t.run((ctx) =>
+    insertHousehold(ctx, {
+      owner: "owner",
+      household: {
+        timeZone: "America/New_York",
+        pendingTimeZone: "UTC",
+        pendingTimeZoneEffectiveAt: cutover,
+      },
+    }),
+  );
+  const owner = t.withIdentity(testIdentity("owner"));
+  await owner.mutation(api.bills.openAccount, { balance: 10_000n, bills: [] });
+
+  const view = await owner.query(api.bills.view, { limit: 20 });
+  expect(view?.funding.since).toBe("2026-03-11");
+});

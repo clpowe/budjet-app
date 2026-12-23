@@ -152,9 +152,10 @@ export const view = query({
       const paydayKey = days.find((day) => day.date === date && day.amount === item.amount)?.key;
       return { ...item, paydayKey };
     });
+    const creationTime = Math.floor(account._creationTime);
     const funding = {
       preferences: account.preferences ?? defaultPaydays,
-      since: getLocalDateKey(Math.floor(account._creationTime), household.timeZone),
+      since: getLocalDateKey(creationTime, getEffectiveTimeZone(household, creationTime)),
       records: days.map(({ key, date, amount }) => ({ key, date, amount })),
     };
     return { balance: account.balance, postedBalance, pending, plans, activity, funding };

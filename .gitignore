@@ -33,6 +33,9 @@ logs
 /test-results/
 /playwright-report/
 
+# Local financial backups (prod exports, bank ledgers)
+backups/
+
 # Generated agent and editor tooling
 .agents/skills/gortex-*/
 .claude/skills/generated/
