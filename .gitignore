@@ -32,3 +32,23 @@ logs
 # Playwright
 /test-results/
 /playwright-report/
+
+# Generated agent and editor tooling
+.agents/skills/gortex-*/
+.claude/skills/generated/
+.continue/
+.cursor/
+.gemini/
+.github/copilot-instructions.md
+.github/skills/gortex-*/
+.gortex/
+.impeccable/
+.kiro/
+.mcp.json
+.opencode/
+.pi/
+.rules
+.vite-hooks/_/
+.vscode/mcp.json
+.windsurfrules
+opencode.json
