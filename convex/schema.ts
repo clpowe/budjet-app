@@ -1,7 +1,32 @@
 import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
 
+import { scheduledFields, activityFields, paydayFields, paydaySettings } from "./lib/bill_fields";
+
 export default defineSchema({
+  billPaydays: defineTable({ householdId: v.id("households"), ...paydayFields }).index(
+    "by_household_and_key",
+    ["householdId", "key"],
+  ),
+  billAccounts: defineTable({
+    householdId: v.id("households"),
+    balance: v.int64(),
+    preferences: v.optional(paydaySettings),
+  }).index("by_household", ["householdId"]),
+  billPlans: defineTable({ householdId: v.id("households"), ...scheduledFields }).index(
+    "by_household",
+    ["householdId"],
+  ),
+  billPending: defineTable({
+    householdId: v.id("households"),
+    name: v.string(),
+    date: v.string(),
+    amount: v.int64(),
+  }).index("by_household", ["householdId"]),
+  billActivity: defineTable({
+    householdId: v.id("households"),
+    ...activityFields,
+  }).index("by_household_and_date", ["householdId", "date"]),
   users: defineTable({
     identityKey: v.optional(v.string()),
     email: v.string(),
@@ -18,10 +43,10 @@ export default defineSchema({
     inviteCode: v.string(),
     ownerId: v.id("users"),
     allowanceCents: v.int64(),
+    budgetHistory: v.optional(v.array(v.object({ since: v.string(), cents: v.int64() }))),
     timeZone: v.string(),
     pendingTimeZone: v.optional(v.string()),
     pendingTimeZoneEffectiveAt: v.optional(v.number()),
-    savingsStartLocalDate: v.optional(v.string()),
     createdAt: v.number(),
   }).index("by_invite_code", ["inviteCode"]),
 
@@ -32,29 +57,10 @@ export default defineSchema({
     householdId: v.id("households"),
     /** Household-local YYYY-MM-DD the expense counts against; fixed at write time. */
     localDate: v.string(),
-    goalId: v.optional(v.id("goals")),
-    fromSavingsCents: v.optional(v.int64()),
+    enteredBy: v.optional(v.id("users")),
+    deletionJob: v.optional(v.id("_scheduled_functions")),
+    removedAt: v.optional(v.number()),
   }).index("by_household_and_local_date", ["householdId", "localDate"]),
-
-  income: defineTable({
-    householdId: v.id("households"),
-    source: v.string(),
-    notes: v.string(),
-    /** Signed: a negative amount is a one-off outflow. */
-    amountCents: v.int64(),
-    /** Household-local YYYY-MM-DD. */
-    localDate: v.string(),
-  }).index("by_household_and_local_date", ["householdId", "localDate"]),
-
-  debts: defineTable({
-    creditor: v.string(),
-    isPriority: v.boolean(),
-    householdId: v.id("households"),
-    paymentCents: v.int64(),
-    order: v.optional(v.number()),
-  })
-    .index("by_household", ["householdId"])
-    .index("by_household_order", ["householdId", "order"]),
 
   goals: defineTable({
     householdId: v.id("households"),
@@ -76,22 +82,25 @@ export default defineSchema({
     updatedAt: v.number(),
     purchasedBy: v.optional(v.id("users")),
     purchasedAt: v.optional(v.number()),
-    expenseId: v.optional(v.id("expenses")),
+    savingsEntryId: v.optional(v.id("savingsEntries")),
+    actualCostCents: v.optional(v.int64()),
   })
     .index("by_household_and_status", ["householdId", "status"])
     .index("by_household_and_status_and_order", ["householdId", "status", "order"]),
 
-  dailyBudgetTotals: defineTable({
+  savingsEntries: defineTable({
     householdId: v.id("households"),
+    label: v.string(),
+    notes: v.string(),
+    /** Signed: positive for deposit/windfall, negative for withdrawal or goal purchase. */
+    amountCents: v.int64(),
+    kind: v.union(v.literal("deposit"), v.literal("withdrawal"), v.literal("purchase")),
+    /** Household-local YYYY-MM-DD. */
     localDate: v.string(),
-    totalSpentCents: v.int64(),
-    spentFromSavingsCents: v.int64(),
-    updatedAt: v.number(),
-  }).index("by_household_and_local_date", ["householdId", "localDate"]),
-
-  chatMessages: defineTable({
-    householdId: v.id("households"),
-    senderId: v.id("users"),
-    body: v.string(),
-  }).index("by_household", ["householdId"]),
+    goalId: v.optional(v.id("goals")),
+    enteredBy: v.optional(v.id("users")),
+    createdAt: v.number(),
+  })
+    .index("by_household_and_local_date", ["householdId", "localDate"])
+    .index("by_household_and_goal", ["householdId", "goalId"]),
 });

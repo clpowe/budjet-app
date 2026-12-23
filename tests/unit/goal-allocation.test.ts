@@ -4,7 +4,6 @@ import {
   calculatePurchaseFunding,
   previewPurchase,
 } from "../../shared/utils/goal-allocation";
-import { budgetImpact } from "../../shared/utils/savings";
 
 const camera = { _id: "camera", name: "Camera", estimatedCostCents: 10_000n };
 const trip = { _id: "trip", name: "Trip", estimatedCostCents: 8_000n };
@@ -108,19 +107,5 @@ describe("previewPurchase", () => {
 
   it("rejects a goal that is not in the plan", () => {
     expect(() => previewPurchase(100n, [camera], "trip", 100n)).toThrow("not in the plan");
-  });
-});
-
-describe("budgetImpact", () => {
-  it("is total spent minus the part paid from savings", () => {
-    expect(budgetImpact(5_000n, 3_000n)).toBe(2_000n);
-    expect(budgetImpact(5_000n, 0n)).toBe(5_000n);
-    expect(budgetImpact(0n, 0n)).toBe(0n);
-  });
-
-  it("rejects negative or excessive savings", () => {
-    expect(() => budgetImpact(-1n, 0n)).toThrow("must not be negative");
-    expect(() => budgetImpact(1_000n, -1n)).toThrow("must not be negative");
-    expect(() => budgetImpact(1_000n, 2_000n)).toThrow("cannot exceed");
   });
 });

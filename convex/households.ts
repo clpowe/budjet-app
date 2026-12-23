@@ -64,6 +64,7 @@ export const createHousehold = mutation({
   args: {
     name: v.string(),
     timeZone: v.optional(v.string()),
+    allowanceCents: v.optional(v.int64()),
   },
   returns: v.id("households"),
   handler: async (ctx, args) => {
@@ -80,12 +81,13 @@ export const createHousehold = mutation({
     }
 
     const now = Date.now();
+    if ((args.allowanceCents ?? 1n) <= 0n) throw new Error("Invalid daily budget");
     const householdId = await ctx.db.insert("households", {
       name: args.name,
       inviteCode: generateInviteCode(),
       ownerId: user._id,
       createdAt: now,
-      allowanceCents: 5_500n,
+      allowanceCents: args.allowanceCents ?? 5_500n,
       timeZone,
     });
 
@@ -217,6 +219,23 @@ export const leaveHousehold = mutation({
       role: "member",
     });
 
+    return null;
+  },
+});
+
+export const setDailyBudget = mutation({
+  args: { cents: v.int64() },
+  returns: v.null(),
+  handler: async (ctx, { cents }) => {
+    const { household } = await requireHouseholdMember(ctx);
+    if (cents <= 0n) throw new Error("Invalid budget");
+    const now = Date.now();
+    const since = getLocalDateKey(now, getEffectiveTimeZone(household, now));
+    const history = household.budgetHistory ?? [{ since: "", cents: household.allowanceCents }];
+    await ctx.db.patch(household._id, {
+      allowanceCents: cents,
+      budgetHistory: [...history.filter((entry) => entry.since < since), { since, cents }],
+    });
     return null;
   },
 });

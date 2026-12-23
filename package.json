@@ -11,15 +11,17 @@
     "postinstall": "nuxt prepare",
     "prepare": "vp config",
     "deploy": "pnpm run build && wrangler deploy",
-    "cf-typegen": "wrangler types"
+    "cf-typegen": "wrangler types",
+    "test:e2e": "playwright test",
+    "typecheck": "nuxt typecheck --checker vue-tsc"
   },
   "dependencies": {
     "@convex-dev/better-auth": "0.12.5",
-    "@nuxt/test-utils": "^3.23.0",
-    "@nuxthub/core": "0.9.0",
+    "@fontsource-variable/geist": "^5.3.1",
+    "@fontsource-variable/geist-mono": "^5.3.1",
+    "@fontsource/libre-baskerville": "^5.3.1",
     "@tanstack/charts": "0.12.0",
     "@tanstack/vue-form": "1.33.4",
-    "@tanstack/vue-table": "^9.1.2",
     "@vueuse/core": "^15.0.0",
     "@vueuse/nuxt": "^15.0.0",
     "better-auth": "1.6.23",
@@ -32,11 +34,12 @@
     "typescript": "^5.9.3",
     "vue": "^3.5.29",
     "vue-draggable-plus": "^0.6.1",
-    "vue-router": "^4.6.4",
-    "zod": "^4.3.6"
+    "vue-router": "^5.2.0"
   },
   "devDependencies": {
     "@edge-runtime/vm": "^5.0.0",
+    "@nuxt/test-utils": "^3.23.0",
+    "@playwright/test": "1.59.1",
     "@types/d3-shape": "3.1.8",
     "@types/node": "^26.2.0",
     "@vue/test-utils": "^2.4.6",
@@ -46,6 +49,7 @@
     "playwright-core": "^1.58.2",
     "vite-plus": "latest",
     "vitest": "npm:@voidzero-dev/vite-plus-test@latest",
+    "vue-tsc": "3.4.4",
     "wrangler": "^4.90.0"
   },
   "packageManager": "pnpm@11.0.9",

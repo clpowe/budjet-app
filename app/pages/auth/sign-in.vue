@@ -4,11 +4,11 @@ definePageMeta({
 });
 
 useHead({
-  title: "Sign in | Daily Funds",
+  title: "Sign in · the money talk",
   meta: [
     {
       name: "description",
-      content: "Sign in to Daily Funds to manage your household budget.",
+      content: "Sign in to your shared household budget on the money talk.",
     },
   ],
 });

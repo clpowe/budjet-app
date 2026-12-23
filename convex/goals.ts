@@ -1,23 +1,21 @@
 import { assertPositiveCents } from "../shared/utils/money-cents";
+import { getLocalDateKey, getLocalDayBounds } from "../shared/utils/local-date.ts";
 import { paginationOptsValidator, paginationResultValidator } from "convex/server";
 import { v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
-import type { MutationCtx } from "./_generated/server";
+import type { MutationCtx, QueryCtx } from "./_generated/server";
 import { mutation, query } from "./_generated/server";
+import { getEffectiveTimeZone } from "./households";
 import {
   appendActiveGoal,
-  MAX_ACTIVE_GOALS,
+  loadActiveGoalQueue,
+  projectActiveGoalAllocations,
   removeActiveGoal,
   reorderActiveGoals,
 } from "./lib/active_goal_queue.ts";
-import schema from "./schema";
 import { requireHouseholdDoc, requireHouseholdMember } from "./lib/household_access";
-import {
-  activateSavings,
-  correctPurchase as correctSavingsFundedPurchase,
-  recordPurchase,
-  undoPurchase as undoSavingsFundedPurchase,
-} from "./lib/savings_account";
+import { readHouseholdSavingsSummary } from "./savings";
+import schema from "./schema";
 
 export const INACTIVE_GOALS_PAGE_SIZE = 25;
 
@@ -37,6 +35,23 @@ const goalValidator = schema.tables.goals.validator.extend({
   _creationTime: v.number(),
 });
 
+const activeGoalWithAllocationValidator = goalValidator.extend({
+  queuePosition: v.number(),
+  allocatedCents: v.int64(),
+  remainingCents: v.int64(),
+  progressBasisPoints: v.number(),
+});
+
+const goalDetailValidator = goalValidator.extend({
+  availableSavingsCents: v.int64(),
+  queuePosition: v.union(v.number(), v.null()),
+  allocatedCents: v.int64(),
+  remainingCents: v.int64(),
+  progressBasisPoints: v.number(),
+  createdByName: v.union(v.string(), v.null()),
+  purchasedByName: v.union(v.string(), v.null()),
+});
+
 const changeStatusResultValidator = v.object({
   kind: v.literal("updated"),
   item: goalValidator,
@@ -44,12 +59,9 @@ const changeStatusResultValidator = v.object({
 
 const purchaseResultValidator = v.object({
   status: v.literal("ok"),
-  expenseId: v.id("expenses"),
-  fromSavingsCents: v.int64(),
-  budgetImpactCents: v.int64(),
+  savingsEntryId: v.id("savingsEntries"),
+  actualCostCents: v.int64(),
 });
-
-const correctPurchaseResultValidator = purchaseResultValidator;
 
 const undoPurchaseResultValidator = v.object({ status: v.literal("ok") });
 
@@ -79,65 +91,181 @@ function assertInactivePageSize(numItems: number): void {
   }
 }
 
+function validatePurchaseLocalDate(
+  household: Doc<"households">,
+  localDate: string,
+  now: number,
+): void {
+  const timeZone = getEffectiveTimeZone(household, now);
+  getLocalDayBounds(localDate, timeZone);
+
+  if (localDate > getLocalDateKey(now, timeZone)) {
+    throw new Error("Purchase date cannot be in the future");
+  }
+}
+
+async function resolveDisplayName(
+  ctx: QueryCtx,
+  userId: Id<"users"> | undefined,
+): Promise<string | null> {
+  if (!userId) return null;
+  const user = await ctx.db.get("users", userId);
+  return user?.name ?? user?.email ?? null;
+}
+
+async function hydrateActualCost(ctx: QueryCtx, goal: Doc<"goals">): Promise<Doc<"goals">> {
+  if (goal.status !== "purchased" || goal.actualCostCents !== undefined || !goal.savingsEntryId) {
+    return goal;
+  }
+
+  const entry = await ctx.db.get("savingsEntries", goal.savingsEntryId);
+  if (!entry || entry.householdId !== goal.householdId || entry.kind !== "purchase") {
+    return goal;
+  }
+
+  return {
+    ...goal,
+    actualCostCents: -entry.amountCents,
+  };
+}
+
 async function requireLinkedPurchase(
   ctx: MutationCtx,
   goalId: Id<"goals">,
   householdId: Id<"households">,
 ): Promise<{
   item: Doc<"goals">;
-  expense: Doc<"expenses">;
+  entry: Doc<"savingsEntries">;
 }> {
   const item = await requireHouseholdDoc(ctx, "goals", goalId, householdId, "Goal not found");
 
-  if (item.status !== "purchased" || !item.expenseId) {
+  if (item.status !== "purchased" || !item.savingsEntryId) {
     throw new Error("Goal does not have a linked purchase");
   }
 
-  const expense = await ctx.db.get(item.expenseId);
+  const entry = await ctx.db.get("savingsEntries", item.savingsEntryId);
 
-  if (!expense || expense.householdId !== householdId || expense.goalId !== item._id) {
-    throw new Error("Linked purchase expense not found");
+  if (
+    !entry ||
+    entry.householdId !== householdId ||
+    entry.kind !== "purchase" ||
+    entry.goalId !== item._id
+  ) {
+    throw new Error("Linked purchase savings entry not found");
   }
 
-  if (expense.amountCents === undefined) {
-    throw new Error("Linked purchase is missing its cent-valued amount");
-  }
-
-  const fromSavingsCents = expense.fromSavingsCents ?? 0n;
-
-  if (fromSavingsCents < 0n || fromSavingsCents > expense.amountCents) {
-    throw new Error("Linked purchase contains invalid savings funding");
-  }
-
-  return { item, expense };
+  return { item, entry };
 }
 
 export const list = query({
   args: {},
   returns: v.object({
-    active: v.array(goalValidator),
+    availableSavingsCents: v.int64(),
+    active: v.array(activeGoalWithAllocationValidator),
+    ideas: v.array(goalValidator),
+    onHold: v.array(goalValidator),
+    purchased: v.array(goalValidator),
   }),
   handler: async (ctx) => {
     const { household } = await requireHouseholdMember(ctx);
     const householdId = household._id;
 
-    const active = await ctx.db
-      .query("goals")
-      .withIndex("by_household_and_status_and_order", (q) =>
-        q.eq("householdId", householdId).eq("status", "saving"),
-      )
-      .order("asc")
-      .take(MAX_ACTIVE_GOALS + 1);
+    const [summary, activeGoals, ideas, onHold, rawPurchased] = await Promise.all([
+      readHouseholdSavingsSummary(ctx, householdId),
+      loadActiveGoalQueue(ctx, householdId),
+      ctx.db
+        .query("goals")
+        .withIndex("by_household_and_status", (q) =>
+          q.eq("householdId", householdId).eq("status", "idea"),
+        )
+        .order("desc")
+        .take(INACTIVE_GOALS_PAGE_SIZE),
+      ctx.db
+        .query("goals")
+        .withIndex("by_household_and_status", (q) =>
+          q.eq("householdId", householdId).eq("status", "on_hold"),
+        )
+        .order("desc")
+        .take(INACTIVE_GOALS_PAGE_SIZE),
+      ctx.db
+        .query("goals")
+        .withIndex("by_household_and_status", (q) =>
+          q.eq("householdId", householdId).eq("status", "purchased"),
+        )
+        .order("desc")
+        .take(INACTIVE_GOALS_PAGE_SIZE),
+    ]);
 
-    if (active.length > MAX_ACTIVE_GOALS) {
-      throw new Error("Active goal queue exceeds its maximum size");
+    const allocations = projectActiveGoalAllocations(summary.availableSavingsCents, activeGoals);
+    const purchased = await Promise.all(rawPurchased.map((goal) => hydrateActualCost(ctx, goal)));
+
+    return {
+      availableSavingsCents: summary.availableSavingsCents,
+      active: allocations.map((allocation, index) => ({
+        ...allocation.goal,
+        queuePosition: index + 1,
+        allocatedCents: allocation.allocatedCents,
+        remainingCents: allocation.remainingCents,
+        progressBasisPoints: allocation.progressBasisPoints,
+      })),
+      ideas,
+      onHold,
+      purchased,
+    };
+  },
+});
+
+export const getById = query({
+  args: {
+    goalId: v.id("goals"),
+  },
+  returns: goalDetailValidator,
+  handler: async (ctx, args) => {
+    const { household } = await requireHouseholdMember(ctx);
+    const rawGoal = await requireHouseholdDoc(
+      ctx,
+      "goals",
+      args.goalId,
+      household._id,
+      "Goal not found",
+    );
+
+    const [goal, summary, activeGoals, createdByName, purchasedByName] = await Promise.all([
+      hydrateActualCost(ctx, rawGoal),
+      readHouseholdSavingsSummary(ctx, household._id),
+      loadActiveGoalQueue(ctx, household._id),
+      resolveDisplayName(ctx, rawGoal.createdBy),
+      resolveDisplayName(ctx, rawGoal.purchasedBy),
+    ]);
+
+    const availableSavingsCents = summary.availableSavingsCents;
+    let queuePosition: number | null = null;
+    let allocatedCents = 0n;
+    let remainingCents = goal.estimatedCostCents;
+    let progressBasisPoints = 0;
+
+    if (goal.status === "saving") {
+      const allocations = projectActiveGoalAllocations(availableSavingsCents, activeGoals);
+      const index = allocations.findIndex((item) => item.goal._id === goal._id);
+      if (index !== -1) {
+        const allocation = allocations[index]!;
+        queuePosition = index + 1;
+        allocatedCents = allocation.allocatedCents;
+        remainingCents = allocation.remainingCents;
+        progressBasisPoints = allocation.progressBasisPoints;
+      }
     }
 
-    if (active.some((item) => item.order === undefined)) {
-      throw new Error("Active goal queue contains an item without an order");
-    }
-
-    return { active };
+    return {
+      ...goal,
+      availableSavingsCents,
+      queuePosition,
+      allocatedCents,
+      remainingCents,
+      progressBasisPoints,
+      createdByName,
+      purchasedByName,
+    };
   },
 });
 
@@ -153,13 +281,22 @@ export const listSection = query({
 
     assertInactivePageSize(args.paginationOpts.numItems);
 
-    return await ctx.db
+    const result = await ctx.db
       .query("goals")
       .withIndex("by_household_and_status", (q) =>
         q.eq("householdId", householdId).eq("status", args.status),
       )
       .order("desc")
       .paginate(args.paginationOpts);
+
+    if (args.status !== "purchased") {
+      return result;
+    }
+
+    return {
+      ...result,
+      page: await Promise.all(result.page.map((goal) => hydrateActualCost(ctx, goal))),
+    };
   },
 });
 
@@ -196,7 +333,7 @@ export const create = mutation({
       updatedAt: now,
     });
 
-    const goal = await ctx.db.get(goalId);
+    const goal = await ctx.db.get("goals", goalId);
 
     if (!goal) {
       throw new Error("Failed to create goal");
@@ -235,7 +372,7 @@ export const update = mutation({
     assertPositiveCents(args.estimatedCostCents, "Estimated cost");
     assertFiniteTargetDate(args.targetDate);
 
-    await ctx.db.patch(goal._id, {
+    await ctx.db.patch("goals", goal._id, {
       name: normalizeName(args.name),
       estimatedCostCents: args.estimatedCostCents,
       priority: args.priority,
@@ -245,7 +382,7 @@ export const update = mutation({
       updatedAt: now,
     });
 
-    const updatedGoal = await ctx.db.get(goal._id);
+    const updatedGoal = await ctx.db.get("goals", goal._id);
 
     if (!updatedGoal) {
       throw new Error("Goal disappeared during update");
@@ -277,9 +414,7 @@ export const changeStatus = mutation({
       throw new Error("Bought items can only be changed through purchase actions");
     }
 
-    const isActivating = args.status === "saving" && goal.status !== "saving";
-
-    if (isActivating) {
+    if (args.status === "saving" && goal.status !== "saving") {
       await appendActiveGoal(ctx, {
         item: goal,
         actorId: user._id,
@@ -295,26 +430,20 @@ export const changeStatus = mutation({
         now,
       });
     } else if (goal.status !== args.status) {
-      // This is an inactive-to-inactive transition.
-      await ctx.db.patch(goal._id, {
+      await ctx.db.patch("goals", goal._id, {
         status: args.status,
         order: undefined,
         updatedBy: user._id,
         updatedAt: now,
       });
     } else {
-      // Psavings the existing behavior of refreshing update metadata.
-      await ctx.db.patch(goal._id, {
+      await ctx.db.patch("goals", goal._id, {
         updatedBy: user._id,
         updatedAt: now,
       });
     }
 
-    if (isActivating) {
-      await activateSavings(ctx, { household, now });
-    }
-
-    const updatedGoal = await ctx.db.get(goal._id);
+    const updatedGoal = await ctx.db.get("goals", goal._id);
 
     if (!updatedGoal) {
       throw new Error("Goal disappeared during status change");
@@ -349,11 +478,45 @@ export const reorder = mutation({
   },
 });
 
+export const remove = mutation({
+  args: {
+    goalId: v.id("goals"),
+  },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    const now = Date.now();
+    const { user, household } = await requireHouseholdMember(ctx);
+    const goal = await requireHouseholdDoc(
+      ctx,
+      "goals",
+      args.goalId,
+      household._id,
+      "Goal not found",
+    );
+
+    if (goal.status === "purchased") {
+      throw new Error("Bought items can only be changed through purchase actions");
+    }
+
+    if (goal.status === "saving") {
+      await removeActiveGoal(ctx, {
+        item: goal,
+        nextStatus: "idea",
+        actorId: user._id,
+        now,
+      });
+    }
+
+    await ctx.db.delete("goals", goal._id);
+    return null;
+  },
+});
+
 export const purchase = mutation({
   args: {
     goalId: v.id("goals"),
     actualAmountCents: v.int64(),
-    purchaseLocalDate: v.string(),
+    localDate: v.string(),
   },
   returns: purchaseResultValidator,
   handler: async (ctx, args) => {
@@ -373,12 +536,18 @@ export const purchase = mutation({
       throw new Error("Only goals being saved for can be purchased");
     }
 
-    const result = await recordPurchase(ctx, {
-      household,
-      goal,
-      amountCents: args.actualAmountCents,
-      localDate: args.purchaseLocalDate,
-      now: serverNow,
+    validatePurchaseLocalDate(household, args.localDate, serverNow);
+
+    const savingsEntryId = await ctx.db.insert("savingsEntries", {
+      householdId: household._id,
+      label: goal.name,
+      notes: goal.notes,
+      amountCents: -args.actualAmountCents,
+      kind: "purchase",
+      localDate: args.localDate,
+      goalId: goal._id,
+      enteredBy: user._id,
+      createdAt: serverNow,
     });
 
     await removeActiveGoal(ctx, {
@@ -391,14 +560,14 @@ export const purchase = mutation({
     await ctx.db.patch("goals", goal._id, {
       purchasedBy: user._id,
       purchasedAt: serverNow,
-      expenseId: result.expenseId,
+      savingsEntryId,
+      actualCostCents: args.actualAmountCents,
     });
 
     return {
       status: "ok" as const,
-      expenseId: result.expenseId,
-      fromSavingsCents: result.fromSavingsCents,
-      budgetImpactCents: result.budgetImpactCents,
+      savingsEntryId,
+      actualCostCents: args.actualAmountCents,
     };
   },
 });
@@ -408,31 +577,28 @@ export const correctPurchase = mutation({
     goalId: v.id("goals"),
     actualAmountCents: v.int64(),
   },
-  returns: correctPurchaseResultValidator,
+  returns: purchaseResultValidator,
   handler: async (ctx, args) => {
     const serverNow = Date.now();
     assertPositiveCents(args.actualAmountCents, "Actual amount");
 
     const { user, household } = await requireHouseholdMember(ctx);
-    const { item: goal, expense } = await requireLinkedPurchase(ctx, args.goalId, household._id);
+    const { item: goal, entry } = await requireLinkedPurchase(ctx, args.goalId, household._id);
 
-    const result = await correctSavingsFundedPurchase(ctx, {
-      household,
-      expense,
-      amountCents: args.actualAmountCents,
-      now: serverNow,
+    await ctx.db.patch("savingsEntries", entry._id, {
+      amountCents: -args.actualAmountCents,
     });
 
     await ctx.db.patch("goals", goal._id, {
+      actualCostCents: args.actualAmountCents,
       updatedBy: user._id,
       updatedAt: serverNow,
     });
 
     return {
       status: "ok" as const,
-      expenseId: expense._id,
-      fromSavingsCents: result.fromSavingsCents,
-      budgetImpactCents: result.budgetImpactCents,
+      savingsEntryId: entry._id,
+      actualCostCents: args.actualAmountCents,
     };
   },
 });
@@ -445,13 +611,7 @@ export const undoPurchase = mutation({
   handler: async (ctx, args) => {
     const serverNow = Date.now();
     const { user, household } = await requireHouseholdMember(ctx);
-    const { item: goal, expense } = await requireLinkedPurchase(ctx, args.goalId, household._id);
-
-    await undoSavingsFundedPurchase(ctx, {
-      household,
-      expense,
-      now: serverNow,
-    });
+    const { item: goal, entry } = await requireLinkedPurchase(ctx, args.goalId, household._id);
 
     // Throws (rolling back the undo) when the active queue is full.
     await appendActiveGoal(ctx, {
@@ -461,10 +621,13 @@ export const undoPurchase = mutation({
       queueFullErrorMessage: "Move an item to Considering or Not now before undoing this purchase",
     });
 
+    await ctx.db.delete("savingsEntries", entry._id);
+
     await ctx.db.patch("goals", goal._id, {
       purchasedBy: undefined,
       purchasedAt: undefined,
-      expenseId: undefined,
+      savingsEntryId: undefined,
+      actualCostCents: undefined,
     });
 
     return { status: "ok" as const };

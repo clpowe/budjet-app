@@ -52,12 +52,13 @@ export const useHousehold = () => {
     return await convex.mutation(api.users.syncUser, {});
   };
 
-  const createHousehold = async (name: string) => {
+  const createHousehold = async (name: string, allowanceCents?: bigint) => {
     try {
       await syncUser();
 
       const householdId = await convex.mutation(api.households.createHousehold, {
         name,
+        ...(allowanceCents !== undefined ? { allowanceCents } : {}),
       });
 
       authGate.invalidate();

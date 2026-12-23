@@ -63,27 +63,6 @@ export function countLocalDays(startInclusive: string, endExclusive: string): nu
   return days > 0 ? days : 0;
 }
 
-export interface LocalMonthPeriod {
-  localMonth: string;
-  startLocalDate: string;
-  toDateEndExclusiveLocalDate: string;
-  currentLocalDate: string;
-  elapsedDays: number;
-}
-
-export function getLocalMonthPeriod(asOfTimestamp: number, timeZone: string): LocalMonthPeriod {
-  const currentLocalDate = getLocalDateKey(asOfTimestamp, timeZone);
-  const localMonth = currentLocalDate.slice(0, 7);
-
-  return {
-    localMonth,
-    startLocalDate: `${localMonth}-01`,
-    toDateEndExclusiveLocalDate: getNextLocalDate(currentLocalDate, timeZone),
-    currentLocalDate,
-    elapsedDays: Number(currentLocalDate.slice(8, 10)),
-  };
-}
-
 /** Start of the local day and start of the next one; DST days are 23 or 25 hours long. */
 export function getLocalDayBounds(
   localDate: string,
@@ -97,16 +76,6 @@ export function getLocalDayBounds(
     startTimestamp: day.toZonedDateTime({ timeZone }).epochMilliseconds,
     endExclusiveTimestamp: day.add({ days: 1 }).toZonedDateTime({ timeZone }).epochMilliseconds,
   };
-}
-
-/** Moves a moment by whole months in `timeZone`, keeping the wall-clock time; clamps the day. */
-export function addMonthsInTimeZone(timestamp: number, months: number, timeZone: string): number {
-  assertValidTimeZone(timeZone);
-
-  return Temporal.Instant.fromEpochMilliseconds(timestamp)
-    .toZonedDateTimeISO(timeZone)
-    .add({ months })
-    .toInstant().epochMilliseconds;
 }
 
 /** Formats a `YYYY-MM-DD` date as a calendar date, independent of any time zone. */

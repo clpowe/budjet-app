@@ -1,0 +1,117 @@
+@layer exceptions {
+  /* Semantic Tone Overrides */
+  [data-tone="on-track"],
+  [data-tone="payday"] {
+    --tone-bg: var(--bg-payday-soft);
+    --tone-fg: var(--text-payday);
+    --tone-border: var(--border-payday);
+    --tone-solid: var(--bg-payday);
+  }
+
+  [data-tone="watch"],
+  [data-tone="warning"] {
+    --tone-bg: var(--bg-warning-soft);
+    --tone-fg: var(--text-warning);
+    --tone-border: var(--border-warning);
+    --tone-solid: var(--bg-warning);
+  }
+
+  [data-tone="over"],
+  [data-tone="danger"] {
+    --tone-bg: var(--bg-danger-soft);
+    --tone-fg: var(--text-danger);
+    --tone-border: var(--border-danger);
+    --tone-solid: var(--bg-danger);
+  }
+
+  [data-tone="accent"] {
+    --tone-bg: var(--bg-accent-soft);
+    --tone-fg: var(--text-accent);
+    --tone-border: var(--border-ink);
+    --tone-solid: var(--bg-accent);
+  }
+
+  [data-tone="neutral"] {
+    --tone-bg: var(--bg-subtle);
+    --tone-fg: var(--text-secondary);
+    --tone-border: var(--border-default);
+    --tone-solid: var(--text-secondary);
+  }
+
+  [data-tone="inverse"] {
+    --tone-bg: var(--bg-inverse);
+    --tone-fg: var(--text-inverse);
+    --tone-border: var(--border-inverse);
+    --tone-solid: var(--text-inverse);
+  }
+
+  /* State Exceptions */
+  [data-state="over-budget"],
+  [data-state="overdue"] {
+    --state-color: var(--text-danger);
+    --state-bg: var(--bg-danger-soft);
+    --state-border: var(--border-danger);
+  }
+
+  [data-state="watch"] {
+    --state-color: var(--text-warning);
+    --state-bg: var(--bg-warning-soft);
+    --state-border: var(--border-warning);
+  }
+
+  [data-state="on-track"],
+  [data-state="paid"] {
+    --state-color: var(--text-payday);
+    --state-bg: var(--bg-payday-soft);
+    --state-border: var(--border-payday);
+  }
+
+  [data-state="today"],
+  [data-state="active"],
+  [data-state="selected"],
+  [data-state="ready"] {
+    --state-color: var(--text-accent);
+    --state-border: var(--border-ink);
+  }
+
+  [data-state="compact"] {
+    --card-pad: var(--space-md) var(--space-lg);
+  }
+
+  /* Blueprint Architectural Frame Exception */
+  [data-frame="blueprint"] {
+    position: relative;
+    background-color: var(--bg-surface);
+    border: 1px solid var(--border-default);
+    border-radius: 0;
+  }
+
+  [data-frame="blueprint"]::before,
+  [data-frame="blueprint"]::after {
+    content: "";
+    position: absolute;
+    width: 5px;
+    height: 5px;
+    border: 1px solid var(--border-ink);
+    background-color: var(--bg-surface);
+    pointer-events: none;
+    z-index: 1;
+  }
+
+  [data-frame="blueprint"]::before {
+    top: -3px;
+    left: -3px;
+  }
+
+  [data-frame="blueprint"]::after {
+    bottom: -3px;
+    right: -3px;
+  }
+
+  [data-guides="horizontal"] {
+    background-image: linear-gradient(to right, var(--guide-line) 50%, transparent 50%);
+    background-size: 6px 1px;
+    background-repeat: repeat-x;
+    background-position: 0 center;
+  }
+}

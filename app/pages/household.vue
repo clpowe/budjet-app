@@ -1,8 +1,13 @@
 <script setup lang="ts">
+import type { ThemePreference } from "../composables/use-theme";
+
 const { household, members, effectiveTimeZone, updateTimeZone } = useHousehold();
 const { user } = useConvexUser();
+const { themePreference, setTheme } = useTheme();
+const connected = useState("connected", () => false);
 
 const inviteFeedback = shallowRef<string | null>(null);
+const inviteIsError = shallowRef(false);
 let feedbackTimeout: ReturnType<typeof setTimeout> | undefined;
 
 const fallbackTimeZones = [
@@ -16,7 +21,25 @@ const fallbackTimeZones = [
 
 const timeZoneOptions = shallowRef(fallbackTimeZones);
 const timeZoneFeedback = shallowRef<string | null>(null);
+const timeZoneIsError = shallowRef(false);
 const isUpdatingTimeZone = shallowRef(false);
+
+const themeOptions = [
+  { value: "system", label: "System" },
+  { value: "light", label: "Light" },
+  { value: "dark", label: "Dark" },
+];
+
+const activeThemePreference = computed<ThemePreference>(() => {
+  const pref = themePreference.value;
+  return pref === "light" || pref === "dark" || pref === "system" ? pref : "system";
+});
+
+const onThemeChange = (value: string) => {
+  if (value === "system" || value === "light" || value === "dark") {
+    setTheme(value as ThemePreference);
+  }
+};
 
 const selectedTimeZone = computed(() => {
   return household.value?.pendingTimeZone ?? effectiveTimeZone.value;
@@ -26,7 +49,8 @@ const pendingTimeZoneMessage = computed(() => {
   const pendingTimeZone = household.value?.pendingTimeZone;
   const effectiveAt = household.value?.pendingTimeZoneEffectiveAt;
 
-  if (!pendingTimeZone || effectiveAt === undefined) return null;
+  if (!pendingTimeZone || effectiveAt === undefined || effectiveTimeZone.value === pendingTimeZone)
+    return null;
 
   const boundary = new Intl.DateTimeFormat("en-US", {
     dateStyle: "medium",
@@ -43,6 +67,12 @@ onMounted(() => {
   timeZoneOptions.value = Intl.supportedValuesOf("timeZone");
 });
 
+onBeforeUnmount(() => {
+  if (feedbackTimeout) {
+    clearTimeout(feedbackTimeout);
+  }
+});
+
 const requestTimeZone = async (event: Event) => {
   const timeZone = (event.target as HTMLSelectElement).value;
 
@@ -50,12 +80,14 @@ const requestTimeZone = async (event: Event) => {
 
   isUpdatingTimeZone.value = true;
   timeZoneFeedback.value = null;
+  timeZoneIsError.value = false;
 
   const result = await updateTimeZone(timeZone);
 
   isUpdatingTimeZone.value = false;
 
   if (!result.success) {
+    timeZoneIsError.value = true;
     timeZoneFeedback.value = result.error;
     return;
   }
@@ -64,11 +96,11 @@ const requestTimeZone = async (event: Event) => {
 };
 
 useHead({
-  title: "Household | Daily Funds",
+  title: "Settings · the money talk",
   meta: [
     {
       name: "description",
-      content: "Manage the people who share your Daily Funds household.",
+      content: "Manage your household budget, members, timezone, and appearance on the money talk.",
     },
   ],
 });
@@ -87,10 +119,19 @@ const orderedMembers = computed(() => {
   });
 });
 
+const memberCountLabel = computed(() => {
+  const count = orderedMembers.value.length;
+  return `${count} ${count === 1 ? "member" : "members"}`;
+});
+
 const displayName = (member: { name?: string; email: string }) =>
   member.name?.trim() || member.email;
 
-const showFeedback = (message: string) => {
+const memberInitial = (member: { name?: string; email: string }) =>
+  displayName(member).charAt(0).toUpperCase() || "?";
+
+const showFeedback = (message: string, isError = false) => {
+  inviteIsError.value = isError;
   inviteFeedback.value = message;
 
   if (feedbackTimeout) {
@@ -99,6 +140,7 @@ const showFeedback = (message: string) => {
 
   feedbackTimeout = setTimeout(() => {
     inviteFeedback.value = null;
+    inviteIsError.value = false;
   }, 3000);
 };
 
@@ -109,19 +151,19 @@ const copyInviteCode = async () => {
     await navigator.clipboard.writeText(inviteCode.value);
     showFeedback("Invite code copied.");
   } catch {
-    showFeedback("Couldn’t copy the code. Select it and copy it manually.");
+    showFeedback("Couldn’t copy the code. Select it and copy it manually.", true);
   }
 };
 
 const shareInvite = async () => {
   if (!inviteCode.value) return;
 
-  const message = `Join ${householdName.value} on Daily Funds with invite code ${inviteCode.value}.`;
+  const message = `Join ${householdName.value} on the money talk with invite code ${inviteCode.value}.`;
 
   if (navigator.share) {
     try {
       await navigator.share({
-        title: `Join ${householdName.value} on Daily Funds`,
+        title: `Join ${householdName.value} on the money talk`,
         text: message,
       });
       showFeedback("Invite shared.");
@@ -136,130 +178,315 @@ const shareInvite = async () => {
 </script>
 
 <template>
-  <main class="l-page l-stack">
-    <section class="l-stack" aria-labelledby="household-heading">
-      <p>Shared plan</p>
-
-      <div class="l-cluster l-split">
-        <div>
-          <h1 id="household-heading">
-            {{ householdName }}
-          </h1>
-          <p>The people here see the same budget, spending, and goals.</p>
-        </div>
-
-        <p>{{ orderedMembers.length }} {{ orderedMembers.length === 1 ? "person" : "people" }}</p>
+  <div class="settings-page c-stack">
+    <header class="settings-header c-split">
+      <div class="settings-header__copy c-stack">
+        <p class="u-overline u-muted u-truncate">{{ householdName }} · Configuration</p>
+        <h1>Settings</h1>
       </div>
-    </section>
+      <UiHouseholdAvatars :members="orderedMembers" class="settings-header__avatars" />
+    </header>
 
-    <section class="panel l-grid" aria-labelledby="invite-heading">
-      <div class="l-stack">
-        <p>Invite someone</p>
-        <h2 id="invite-heading">Bring another person into the plan</h2>
-        <p>
-          They’ll create an account, choose
-          <strong>Join existing</strong>, and enter this code during setup.
-        </p>
+    <div class="c-ledger-grid settings-grid">
+      <div class="c-stack settings-column">
+        <BudgetPreferences v-if="household?.allowanceCents" :cents="household.allowanceCents" />
 
-        <template v-if="isOwner && inviteCode">
-          <div>
-            <p>Your household code</p>
-            <output>{{ inviteCode }}</output>
+        <section class="c-stack settings-section" aria-labelledby="household-members-heading">
+          <div class="c-split">
+            <h2 id="household-members-heading">Household</h2>
+            <span class="u-overline u-muted u-tabular">{{ memberCountLabel }}</span>
           </div>
 
-          <div class="actions">
-            <button type="button" @click="copyInviteCode">Copy code</button>
+          <div v-if="orderedMembers.length > 0" class="member-list c-stack">
+            <article
+              v-for="(member, index) in orderedMembers"
+              :key="member._id"
+              class="c-card member-row"
+              data-state="compact"
+            >
+              <span
+                class="member-avatar u-mono"
+                :class="index % 2 === 0 ? 'member-avatar--a' : 'member-avatar--b'"
+                aria-hidden="true"
+              >
+                {{ memberInitial(member) }}
+              </span>
 
-            <button type="button" @click="shareInvite">Share invite</button>
+              <div class="member-row__info">
+                <p class="member-row__name u-truncate">
+                  {{ displayName(member) }}
+                  <span v-if="member._id === user?._id" class="u-caption u-muted"> · You</span>
+                </p>
+                <p class="member-row__email u-mono u-caption u-muted u-truncate">
+                  {{ member.email }}
+                </p>
+              </div>
+
+              <UiStatusBadge
+                :tone="member.role === 'owner' ? 'payday' : 'neutral'"
+                :label="member.role === 'owner' ? 'OWNER' : 'MEMBER'"
+              />
+            </article>
           </div>
-
-          <p v-if="inviteFeedback" role="status" aria-live="polite">
-            {{ inviteFeedback }}
+          <p v-else class="c-card u-caption u-muted" data-state="compact">
+            Loading household members…
           </p>
-        </template>
+        </section>
 
-        <div v-else-if="!isOwner">
-          Only the household owner can share an invite code. Ask them to send you one if someone
-          else needs to join.
-        </div>
-
-        <div v-else role="status">
-          <span aria-hidden="true" />
-          Loading your invite code…
-        </div>
-      </div>
-
-      <aside class="l-stack" aria-label="Invite details">
-        <h3>One code, one shared view</h3>
-        <p>
-          This code stays active for your household. Treat it like a key and only share it with
-          people you trust.
-        </p>
-      </aside>
-    </section>
-
-    <section class="panel l-stack" aria-labelledby="timezone-heading">
-      <p>Budget settings</p>
-      <h2 id="timezone-heading">Household timezone</h2>
-      <p>Spending dates, daily budget windows, and goal progress use this timezone.</p>
-
-      <template v-if="isOwner">
-        <label for="household-timezone">
-          <span>Timezone</span>
-          <select
-            id="household-timezone"
-            data-test="time-zone-select"
-            :value="selectedTimeZone"
-            :disabled="isUpdatingTimeZone || !household"
-            @change="requestTimeZone"
-          >
-            <option v-for="timeZone in timeZoneOptions" :key="timeZone" :value="timeZone">
-              {{ timeZone }}
-            </option>
-          </select>
-        </label>
-
-        <p v-if="pendingTimeZoneMessage">
-          {{ pendingTimeZoneMessage }}
-        </p>
-        <p v-if="timeZoneFeedback" role="status" aria-live="polite">
-          {{ timeZoneFeedback }}
-        </p>
-      </template>
-
-      <p v-else>Only the household owner can change the budget timezone.</p>
-    </section>
-
-    <section class="l-stack" aria-labelledby="members-heading">
-      <div>
-        <div>
-          <p>People</p>
-          <h2 id="members-heading">Household members</h2>
-        </div>
-      </div>
-
-      <div v-if="members === undefined" role="status">
-        <span aria-hidden="true" />
-        Loading members…
-      </div>
-
-      <ul v-else class="l-stack" aria-label="Household members">
-        <li v-for="member in orderedMembers" :key="member._id" class="panel l-cluster l-split">
-          <div>
-            <p>{{ displayName(member) }}</p>
-            <p v-if="member.name">
-              {{ member.email }}
+        <section
+          v-if="inviteCode"
+          class="c-card invite-card c-stack"
+          aria-labelledby="invite-heading"
+        >
+          <div class="invite-card__head c-stack">
+            <p class="u-overline u-muted">Invite code</p>
+            <h3 id="invite-heading">Invite someone</h3>
+            <p class="u-caption u-muted">
+              Choose “Join existing” during setup and enter this code.
             </p>
           </div>
 
-          <div>
-            <span v-if="member._id === user?._id">You</span>
-            <span>
-              {{ member.role === "owner" ? "Owner" : "Member" }}
-            </span>
+          <output class="invite-code u-mono" aria-label="Household invite code">
+            {{ inviteCode }}
+          </output>
+
+          <div class="invite-actions">
+            <button type="button" class="btn" data-variant="secondary" @click="copyInviteCode">
+              Copy code
+            </button>
+            <button type="button" class="btn" data-variant="primary" @click="shareInvite">
+              Share invite
+            </button>
           </div>
-        </li>
-      </ul>
-    </section>
-  </main>
+
+          <p
+            role="status"
+            class="u-caption"
+            :class="
+              inviteFeedback ? (inviteIsError ? 'u-danger' : 'u-payday') : 'u-visually-hidden'
+            "
+          >
+            {{ inviteFeedback }}
+          </p>
+        </section>
+      </div>
+
+      <div class="c-stack settings-column">
+        <section class="c-card settings-card c-stack" aria-labelledby="timezone-heading">
+          <div class="settings-card__head c-stack">
+            <p class="u-overline u-muted">Household timezone</p>
+            <h2 id="timezone-heading">Resets at midnight</h2>
+            <p class="u-caption u-muted">
+              The budget resets at midnight in <span class="u-mono">{{ effectiveTimeZone }}</span
+              >.
+            </p>
+          </div>
+
+          <select
+            v-if="isOwner"
+            aria-label="Timezone"
+            data-test="time-zone-select"
+            :value="selectedTimeZone"
+            :disabled="!connected || isUpdatingTimeZone || !household"
+            @change="requestTimeZone"
+          >
+            <option v-for="zone in timeZoneOptions" :key="zone" :value="zone">
+              {{ zone }}
+            </option>
+          </select>
+          <p v-else class="settings-notice u-caption u-muted">
+            Only the household owner can change the budget timezone.
+          </p>
+
+          <UiAlertBanner
+            v-if="pendingTimeZoneMessage"
+            tone="offline"
+            role="status"
+            :title="pendingTimeZoneMessage"
+          />
+
+          <p
+            role="status"
+            class="u-caption"
+            :class="
+              timeZoneFeedback ? (timeZoneIsError ? 'u-danger' : 'u-payday') : 'u-visually-hidden'
+            "
+          >
+            {{ timeZoneFeedback }}
+          </p>
+        </section>
+
+        <section class="c-card settings-card c-stack" aria-labelledby="appearance-heading">
+          <div class="settings-card__head c-stack">
+            <p class="u-overline u-muted">Appearance</p>
+            <h2 id="appearance-heading">Theme</h2>
+          </div>
+
+          <UiSegmentedSwitcher
+            :model-value="activeThemePreference"
+            :options="themeOptions"
+            aria-label="Color theme"
+            @update:model-value="onThemeChange"
+          />
+
+          <p class="u-caption u-muted">Matches your device setting when set to System.</p>
+        </section>
+
+        <section class="c-stack settings-section" aria-labelledby="account-heading">
+          <h2 id="account-heading">Account</h2>
+
+          <div class="c-card account-card c-stack" data-state="compact">
+            <div v-if="user?.name || user?.email" class="account-card__profile">
+              <p v-if="user?.name" class="account-card__name u-truncate">{{ user.name }}</p>
+              <p v-if="user?.email" class="u-mono u-caption u-muted u-truncate">
+                {{ user.email }}
+              </p>
+            </div>
+            <AccountExit />
+          </div>
+        </section>
+      </div>
+    </div>
+  </div>
 </template>
+
+<style scoped>
+@layer blocks {
+  .settings-page {
+    --stack-space: var(--space-xl);
+  }
+
+  .settings-header {
+    align-items: flex-end;
+  }
+
+  .settings-header__copy {
+    --stack-space: var(--space-xs);
+  }
+
+  @media (min-width: 1200px) {
+    .settings-header__avatars {
+      display: none;
+    }
+  }
+
+  .settings-grid {
+    --grid-cols: minmax(0, 1fr) minmax(0, 1fr);
+  }
+
+  .settings-column {
+    --stack-space: var(--space-xl);
+  }
+
+  .settings-section {
+    --stack-space: var(--space-sm);
+  }
+
+  .settings-card,
+  .invite-card {
+    --stack-space: var(--space-md);
+  }
+
+  .settings-card__head,
+  .invite-card__head {
+    --stack-space: var(--space-xs);
+  }
+
+  .member-list {
+    --stack-space: var(--space-sm);
+  }
+
+  .member-row {
+    display: flex;
+    align-items: center;
+    gap: var(--space-md);
+  }
+
+  .member-avatar {
+    display: grid;
+    place-items: center;
+    width: 36px;
+    height: 36px;
+    flex-shrink: 0;
+    border-radius: var(--radius-pill);
+    border: 1px solid var(--border-ink);
+    font-size: var(--text-caption);
+    font-weight: 600;
+    line-height: 1;
+  }
+
+  .member-avatar--a {
+    background-color: var(--avatar-a-bg);
+    color: var(--avatar-a-fg);
+    border-color: var(--avatar-a-bg);
+  }
+
+  .member-avatar--b {
+    background-color: var(--avatar-b-bg);
+    color: var(--avatar-b-fg);
+    border-color: var(--border-ink);
+  }
+
+  .member-row__info {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: grid;
+    gap: 2px;
+  }
+
+  .member-row__name {
+    color: var(--text-primary);
+    font-size: var(--text-body-strong);
+    font-weight: 600;
+    line-height: 1.25;
+  }
+
+  .member-row__email {
+    line-height: 1.25;
+  }
+
+  .invite-code {
+    display: block;
+    width: 100%;
+    padding: var(--space-md) var(--space-lg);
+    border: 1px dashed var(--border-strong);
+    border-radius: var(--radius-md);
+    background-color: var(--bg-subtle);
+    color: var(--text-primary);
+    font-size: var(--text-mono-code);
+    font-weight: 600;
+    letter-spacing: 0.2em;
+    text-align: center;
+    user-select: all;
+  }
+
+  .invite-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-sm);
+  }
+
+  .settings-notice {
+    padding: var(--space-sm) var(--space-md);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-md);
+    background-color: var(--bg-subtle);
+  }
+
+  .account-card {
+    --stack-space: var(--space-md);
+  }
+
+  .account-card__profile {
+    display: grid;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .account-card__name {
+    color: var(--text-primary);
+    font-size: var(--text-body-strong);
+    font-weight: 600;
+  }
+}
+</style>

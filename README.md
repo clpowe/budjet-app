@@ -20,6 +20,14 @@ yarn install
 bun install
 ```
 
+## Playwright browser tests
+
+Run `vp run test:e2e` after installing dependencies. The suite uses mobile Chrome on macOS when installed. Otherwise install Chromium once with `pnpm exec playwright install chromium`.
+
+Playwright starts Nuxt on `127.0.0.1:4109` and a disposable local Convex database. The first run may download the Convex backend. Each test creates its own accounts through Better Auth. No project credentials or running dev servers are required.
+
+Failed tests save a screenshot and trace under `test-results/`. Use `pnpm exec playwright show-trace <path-to-trace.zip>` to inspect a failure.
+
 ## Development Server
 
 Start Convex and the Nuxt development server together:
@@ -80,3 +88,9 @@ bun run preview
 ```
 
 Check out the [deployment documentation](https://nuxt.com/docs/getting-started/deployment) for more information.
+
+## Design System (Figma)
+
+- **Figma File:** [Daily Funds — Budget App Design System](https://www.figma.com/design/Tjp62BteCq7Xah1772ZnIR/Daily-Funds-%E2%80%94-Budget-App-Design-System)
+- **Component & Token Map:** [designs/figma-design-system.json](designs/figma-design-system.json)
+- **Live CSS Tokens:** [app/assets/css/main.css](app/assets/css/main.css)

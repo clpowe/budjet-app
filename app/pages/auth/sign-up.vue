@@ -4,11 +4,11 @@ definePageMeta({
 });
 
 useHead({
-  title: "Create account | Daily Funds",
+  title: "Create account · the money talk",
   meta: [
     {
       name: "description",
-      content: "Create a Daily Funds account and start organizing your household budget.",
+      content: "Create a the money talk account and start tracking your household budget together.",
     },
   ],
 });

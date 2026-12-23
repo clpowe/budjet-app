@@ -1,286 +1,254 @@
-/// <reference types="vite/client" />
+/// <reference types="vite-plus/client" />
 
-import { afterEach, expect, test, vi } from "vitest";
 import { convexTest, type TestConvex } from "convex-test";
+import { afterEach, expect, test, vi } from "vitest";
 import { api } from "./_generated/api";
 import schema from "./schema";
+import { insertHousehold, testIdentity } from "./test_utils/seed";
 
 const modules = import.meta.glob("./**/*.ts");
 
-const march10AtNoonNewYork = Date.UTC(2026, 2, 10, 16);
+const march11 = Date.UTC(2026, 2, 11, 16);
 
 afterEach(() => {
   vi.useRealTimers();
 });
 
-async function seedHousehold(t: TestConvex<typeof schema>) {
+async function seedHouseholds(t: TestConvex<typeof schema>) {
   return await t.run(async (ctx) => {
-    const ownerId = await ctx.db.insert("users", {
-      identityKey: "test|owner",
-      email: "owner@example.com",
-      role: "owner",
-      createdAt: 0,
-    });
-    const householdId = await ctx.db.insert("households", {
-      name: "Primary household",
+    const primary = await insertHousehold(ctx, {
+      owner: "owner",
+      members: ["member"],
       inviteCode: "PRIMARY",
-      ownerId,
-      allowanceCents: 5_500n,
-      timeZone: "America/New_York",
-      createdAt: 0,
     });
-
-    await ctx.db.patch(ownerId, { householdId });
-
-    const cameraId = await ctx.db.insert("goals", {
-      householdId,
-      name: "Camera",
-      estimatedCostCents: 5_000n,
-      priority: "high",
-      notes: "",
-      status: "idea",
-      createdBy: ownerId,
-      updatedBy: ownerId,
-      createdAt: 0,
-      updatedAt: 0,
-    });
-    const headphonesId = await ctx.db.insert("goals", {
-      householdId,
-      name: "Headphones",
-      estimatedCostCents: 4_000n,
-      priority: "medium",
-      notes: "",
-      status: "idea",
-      createdBy: ownerId,
-      updatedBy: ownerId,
-      createdAt: 0,
-      updatedAt: 0,
-    });
-
-    return { householdId, ownerId, cameraId, headphonesId };
+    const other = await insertHousehold(ctx, { owner: "other", inviteCode: "OTHER01" });
+    return { primary, other };
   });
 }
 
-async function readSavings(
-  t: TestConvex<typeof schema>,
-  householdId: Awaited<ReturnType<typeof seedHousehold>>["householdId"],
-) {
-  return await t.run(async (ctx) => {
-    const household = await ctx.db.get(householdId);
-    return { savingsStartLocalDate: household?.savingsStartLocalDate };
-  });
-}
-
-test("activates exactly once at zero and preserves the state after the queue empties", async () => {
+test("summarizes deposits, withdrawals, and purchases independently of daily expenses", async () => {
   vi.useFakeTimers();
-  vi.setSystemTime(march10AtNoonNewYork);
+  vi.setSystemTime(march11);
 
   const t = convexTest(schema, modules);
-  const seeded = await seedHousehold(t);
-  const asOwner = t.withIdentity({ tokenIdentifier: "test|owner" });
+  const { primary } = await seedHouseholds(t);
+  const asOwner = t.withIdentity(testIdentity("owner"));
+  const asMember = t.withIdentity(testIdentity("member"));
 
-  const firstResult = await asOwner.mutation(api.goals.changeStatus, {
-    goalId: seeded.cameraId,
-    status: "saving",
-  });
-  const secondResult = await asOwner.mutation(api.goals.changeStatus, {
-    goalId: seeded.headphonesId,
-    status: "saving",
-  });
-
-  expect(firstResult.kind).toBe("updated");
-  expect(secondResult.kind).toBe("updated");
-
-  const activated = await readSavings(t, seeded.householdId);
-
-  expect(activated).toEqual({ savingsStartLocalDate: "2026-03-11" });
-
-  await asOwner.mutation(api.goals.changeStatus, {
-    goalId: seeded.cameraId,
-    status: "idea",
-  });
-  await asOwner.mutation(api.goals.changeStatus, {
-    goalId: seeded.headphonesId,
-    status: "on_hold",
+  // Daily spending never touches savings.
+  await asOwner.mutation(api.expenses.createExpense, {
+    name: "Groceries",
+    notes: "",
+    amountCents: 25_000n,
+    localDate: "2026-03-11",
   });
 
-  expect(await readSavings(t, seeded.householdId)).toEqual(activated);
-});
-
-test("reports open-day underspending as potential instead of funded savings", async () => {
-  const t = convexTest(schema, modules);
-  const seeded = await seedHousehold(t);
-
-  await t.run(async (ctx) => {
-    await ctx.db.patch(seeded.cameraId, {
-      status: "saving",
-      order: 0,
-    });
-    await ctx.db.patch(seeded.headphonesId, {
-      status: "saving",
-      order: 1,
-    });
-    // One closed day (Mar 9): $55 earned, $25 spent -> $30 of savings.
-    await ctx.db.patch(seeded.householdId, { savingsStartLocalDate: "2026-03-09" });
-    await ctx.db.insert("dailyBudgetTotals", {
-      householdId: seeded.householdId,
-      localDate: "2026-03-09",
-      totalSpentCents: 2_500n,
-      spentFromSavingsCents: 0n,
-      updatedAt: 0,
-    });
-    await ctx.db.insert("dailyBudgetTotals", {
-      householdId: seeded.householdId,
-      localDate: "2026-03-10",
-      totalSpentCents: 3_000n,
-      spentFromSavingsCents: 0n,
-      updatedAt: 0,
-    });
-  });
-
-  const asOwner = t.withIdentity({ tokenIdentifier: "test|owner" });
-  const summary = await asOwner.query(api.savings.getSummary, {
-    now: march10AtNoonNewYork,
-  });
-
-  expect(summary).toMatchObject({
-    positionCents: 3_000n,
-    availableSavingsCents: 3_000n,
-    recoveryAmountCents: 0n,
-    todayOverageAdjustmentCents: 0n,
-    projectedEndOfDayContributionCents: 2_500n,
-  });
-
-  expect(summary).not.toHaveProperty("nextGoal");
-  expect(summary).not.toHaveProperty("activeAllocations");
-});
-
-test("immediately reduces visible progress when open-day spending exceeds allowance", async () => {
-  const t = convexTest(schema, modules);
-  const seeded = await seedHousehold(t);
-
-  await t.run(async (ctx) => {
-    await ctx.db.patch(seeded.cameraId, {
-      status: "saving",
-      order: 0,
-    });
-    // One closed day (Mar 9): $55 earned, $45 spent -> $10 of savings.
-    await ctx.db.patch(seeded.householdId, { savingsStartLocalDate: "2026-03-09" });
-    await ctx.db.insert("dailyBudgetTotals", {
-      householdId: seeded.householdId,
-      localDate: "2026-03-09",
-      totalSpentCents: 4_500n,
-      spentFromSavingsCents: 0n,
-      updatedAt: 0,
-    });
-    await ctx.db.insert("dailyBudgetTotals", {
-      householdId: seeded.householdId,
-      localDate: "2026-03-10",
-      totalSpentCents: 7_000n,
-      spentFromSavingsCents: 0n,
-      updatedAt: 0,
-    });
-  });
-
-  const asOwner = t.withIdentity({ tokenIdentifier: "test|owner" });
-  const summary = await asOwner.query(api.savings.getSummary, {
-    now: march10AtNoonNewYork,
-  });
-
-  expect(summary).toMatchObject({
-    positionCents: 1_000n,
+  expect(await asOwner.query(api.savings.getSummary, {})).toEqual({
+    balanceCents: 0n,
     availableSavingsCents: 0n,
-    recoveryAmountCents: 500n,
-    todayOverageAdjustmentCents: -1_500n,
-    projectedEndOfDayContributionCents: 0n,
+    depositsCents: 0n,
+    withdrawalsCents: 0n,
+    purchasesCents: 0n,
   });
+
+  const deposit = await asOwner.mutation(api.savings.addEntry, {
+    kind: "deposit",
+    label: "  Tax refund  ",
+    notes: "  Federal  ",
+    amountCents: 50_000n,
+    localDate: "2026-03-09",
+  });
+  expect(deposit).toMatchObject({
+    householdId: primary.householdId,
+    label: "Tax refund",
+    notes: "Federal",
+    amountCents: 50_000n,
+    kind: "deposit",
+    localDate: "2026-03-09",
+    enteredBy: primary.ownerId,
+  });
+
+  const withdrawal = await asMember.mutation(api.savings.addEntry, {
+    kind: "withdrawal",
+    label: "Car repair",
+    amountCents: 15_000n,
+    localDate: "2026-03-10",
+  });
+  expect(withdrawal.amountCents).toBe(-15_000n);
+
+  const goal = await asOwner.mutation(api.goals.create, {
+    name: "Camera",
+    estimatedCostCents: 20_000n,
+    priority: "high",
+    notes: "",
+  });
+  await asOwner.mutation(api.goals.changeStatus, { goalId: goal._id, status: "saving" });
+  await asOwner.mutation(api.goals.purchase, {
+    goalId: goal._id,
+    actualAmountCents: 12_000n,
+    localDate: "2026-03-11",
+  });
+
+  expect(await asMember.query(api.savings.getSummary, {})).toEqual({
+    balanceCents: 23_000n,
+    availableSavingsCents: 23_000n,
+    depositsCents: 50_000n,
+    withdrawalsCents: 15_000n,
+    purchasesCents: 12_000n,
+  });
+
+  const entries = await asOwner.query(api.savings.listEntries, { limit: 2 });
+  expect(entries.map((entry) => entry.label)).toEqual(["Camera", "Car repair"]);
 });
 
-test("reports the savings balance at the end of each closed day and agrees with the summary", async () => {
+test("clamps availableSavingsCents and history at zero when balance goes negative", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(march11);
+
   const t = convexTest(schema, modules);
-  const seeded = await seedHousehold(t);
+  await seedHouseholds(t);
+  const asOwner = t.withIdentity(testIdentity("owner"));
 
-  await t.run(async (ctx) => {
-    await ctx.db.patch(seeded.householdId, { savingsStartLocalDate: "2026-03-07" });
-    for (const [localDate, totalSpentCents, spentFromSavingsCents] of [
-      ["2026-03-07", 2_000n, 0n],
-      ["2026-03-08", 9_000n, 0n],
-      ["2026-03-09", 6_500n, 1_000n],
-      ["2026-03-10", 1_000n, 0n],
-    ] as const) {
-      await ctx.db.insert("dailyBudgetTotals", {
-        householdId: seeded.householdId,
-        localDate,
-        totalSpentCents,
-        spentFromSavingsCents,
-        updatedAt: 0,
-      });
-    }
+  await asOwner.mutation(api.savings.addEntry, {
+    kind: "deposit",
+    label: "Starter",
+    amountCents: 5_000n,
+    localDate: "2026-03-08",
+  });
+  await asOwner.mutation(api.savings.addEntry, {
+    kind: "withdrawal",
+    label: "Overdraw",
+    amountCents: 8_000n,
+    localDate: "2026-03-10",
   });
 
-  const asOwner = t.withIdentity({ tokenIdentifier: "test|owner" });
-  const history = await asOwner.query(api.savings.getHistory, {
-    now: march10AtNoonNewYork,
-    days: 30,
+  expect(await asOwner.query(api.savings.getSummary, {})).toEqual({
+    balanceCents: -3_000n,
+    availableSavingsCents: 0n,
+    depositsCents: 5_000n,
+    withdrawalsCents: 8_000n,
+    purchasesCents: 0n,
   });
-  const summary = await asOwner.query(api.savings.getSummary, { now: march10AtNoonNewYork });
 
-  // $55 a day: +$35, then -$35, then -$10 (savings-funded spending still leaves savings).
-  expect(history).toEqual([
-    { localDate: "2026-03-07", balanceCents: 3_500n },
-    { localDate: "2026-03-08", balanceCents: 0n },
-    { localDate: "2026-03-09", balanceCents: -1_000n },
+  expect(await asOwner.query(api.savings.getHistory, { now: march11, days: 4 })).toEqual([
+    { localDate: "2026-03-08", balanceCents: 5_000n },
+    { localDate: "2026-03-09", balanceCents: 5_000n },
+    { localDate: "2026-03-10", balanceCents: 0n },
+    { localDate: "2026-03-11", balanceCents: 0n },
   ]);
-  expect(history.at(-1)?.balanceCents).toBe(summary.positionCents);
 });
 
-test("limits history to the requested window and carries earlier spending", async () => {
+test("validates manual entries and isolates households", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(march11);
+
   const t = convexTest(schema, modules);
-  const seeded = await seedHousehold(t);
-
-  await t.run(async (ctx) => {
-    await ctx.db.patch(seeded.householdId, { savingsStartLocalDate: "2026-03-01" });
-    await ctx.db.insert("dailyBudgetTotals", {
-      householdId: seeded.householdId,
-      localDate: "2026-03-02",
-      totalSpentCents: 20_000n,
-      spentFromSavingsCents: 0n,
-      updatedAt: 0,
-    });
-  });
-
-  const history = await t
-    .withIdentity({ tokenIdentifier: "test|owner" })
-    .query(api.savings.getHistory, { now: march10AtNoonNewYork, days: 2 });
-
-  // Mar 1-8 earned 8 x $55 = $440, minus $200 spent on Mar 2.
-  expect(history).toEqual([
-    { localDate: "2026-03-08", balanceCents: 24_000n },
-    { localDate: "2026-03-09", balanceCents: 29_500n },
-  ]);
-});
-
-test("returns no history before savings start and rejects bad windows", async () => {
-  const t = convexTest(schema, modules);
-  await seedHousehold(t);
-  const asOwner = t.withIdentity({ tokenIdentifier: "test|owner" });
+  await seedHouseholds(t);
+  const asOwner = t.withIdentity(testIdentity("owner"));
+  const asOther = t.withIdentity(testIdentity("other"));
 
   await expect(
-    asOwner.query(api.savings.getHistory, { now: march10AtNoonNewYork, days: 30 }),
-  ).resolves.toEqual([]);
-
-  for (const days of [0, 1.5, 367]) {
-    await expect(
-      asOwner.query(api.savings.getHistory, { now: march10AtNoonNewYork, days }),
-    ).rejects.toThrow("History must cover 1 to 366 days");
-  }
-});
-
-test("requires a household member", async () => {
-  const t = convexTest(schema, modules);
-  await seedHousehold(t);
+    asOwner.mutation(api.savings.addEntry, {
+      kind: "deposit",
+      label: "   ",
+      amountCents: 1_000n,
+      localDate: "2026-03-11",
+    }),
+  ).rejects.toThrow("Label is required");
 
   await expect(
-    t.query(api.savings.getHistory, { now: march10AtNoonNewYork, days: 30 }),
-  ).rejects.toThrow();
+    asOwner.mutation(api.savings.addEntry, {
+      kind: "deposit",
+      label: "Zero",
+      amountCents: 0n,
+      localDate: "2026-03-11",
+    }),
+  ).rejects.toThrow("Amount must be greater than zero");
+
+  await expect(
+    asOwner.mutation(api.savings.addEntry, {
+      kind: "deposit",
+      label: "Tomorrow",
+      amountCents: 1_000n,
+      localDate: "2026-03-12",
+    }),
+  ).rejects.toThrow("Savings entry date cannot be in the future");
+
+  const entry = await asOwner.mutation(api.savings.addEntry, {
+    kind: "deposit",
+    label: "Side job",
+    amountCents: 10_000n,
+    localDate: "2026-03-10",
+  });
+
+  await expect(
+    asOther.mutation(api.savings.updateEntry, {
+      entryId: entry._id,
+      kind: "deposit",
+      label: "Hijack",
+      amountCents: 1n,
+      localDate: "2026-03-10",
+    }),
+  ).rejects.toThrow("Savings entry not found");
+
+  await expect(asOther.mutation(api.savings.deleteEntry, { entryId: entry._id })).rejects.toThrow(
+    "Savings entry not found",
+  );
+
+  expect(await asOther.query(api.savings.listEntries, {})).toEqual([]);
+
+  const updated = await asOwner.mutation(api.savings.updateEntry, {
+    entryId: entry._id,
+    kind: "withdrawal",
+    label: "Reclassified",
+    notes: "Fixed",
+    amountCents: 4_000n,
+    localDate: "2026-03-11",
+  });
+  expect(updated).toMatchObject({
+    kind: "withdrawal",
+    label: "Reclassified",
+    notes: "Fixed",
+    amountCents: -4_000n,
+    localDate: "2026-03-11",
+  });
+
+  await asOwner.mutation(api.savings.deleteEntry, { entryId: entry._id });
+  expect(await asOwner.query(api.savings.listEntries, {})).toEqual([]);
+});
+
+test("blocks direct edits and deletes of goal purchase entries in savings", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(march11);
+
+  const t = convexTest(schema, modules);
+  await seedHouseholds(t);
+  const asOwner = t.withIdentity(testIdentity("owner"));
+
+  const goal = await asOwner.mutation(api.goals.create, {
+    name: "Chair",
+    estimatedCostCents: 15_000n,
+    priority: "medium",
+    notes: "",
+  });
+  await asOwner.mutation(api.goals.changeStatus, { goalId: goal._id, status: "saving" });
+  const purchase = await asOwner.mutation(api.goals.purchase, {
+    goalId: goal._id,
+    actualAmountCents: 14_000n,
+    localDate: "2026-03-11",
+  });
+
+  await expect(
+    asOwner.mutation(api.savings.updateEntry, {
+      entryId: purchase.savingsEntryId,
+      kind: "withdrawal",
+      label: "Manual override",
+      amountCents: 1_000n,
+      localDate: "2026-03-11",
+    }),
+  ).rejects.toThrow("Goal purchases must be managed from the Goals page");
+
+  await expect(
+    asOwner.mutation(api.savings.deleteEntry, { entryId: purchase.savingsEntryId }),
+  ).rejects.toThrow("Goal purchases must be managed from the Goals page");
 });

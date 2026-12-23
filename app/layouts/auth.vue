@@ -1,5 +1,5 @@
 <template>
-  <div class="l-center">
+  <div class="c-auth-shell">
     <slot />
   </div>
 </template>

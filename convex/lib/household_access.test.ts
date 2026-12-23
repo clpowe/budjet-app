@@ -1,4 +1,4 @@
-/// <reference types="vite/client" />
+/// <reference types="vite-plus/client" />
 
 import { convexTest, type TestConvex } from "convex-test";
 import { expect, test } from "vitest";
@@ -18,22 +18,26 @@ async function seed(t: TestConvex<typeof schema>) {
     const { householdId: otherHouseholdId } = await insertHousehold(ctx, { owner: "other" });
     await insertUser(ctx, "homeless");
 
-    const ownIncomeId = await ctx.db.insert("income", {
-      source: "Bonus",
+    const ownEntryId = await ctx.db.insert("savingsEntries", {
+      label: "Bonus",
       notes: "",
       householdId,
       amountCents: 10_000n,
+      kind: "deposit",
       localDate: "2026-03-01",
+      createdAt: 0,
     });
-    const otherIncomeId = await ctx.db.insert("income", {
-      source: "Gift",
+    const otherEntryId = await ctx.db.insert("savingsEntries", {
+      label: "Gift",
       notes: "",
       householdId: otherHouseholdId,
       amountCents: 5_000n,
+      kind: "deposit",
       localDate: "2026-03-01",
+      createdAt: 0,
     });
 
-    return { memberId, householdId, otherHouseholdId, ownIncomeId, otherIncomeId };
+    return { memberId, householdId, otherHouseholdId, ownEntryId, otherEntryId };
   });
 }
 
@@ -104,34 +108,46 @@ test("findHouseholdMember returns null instead of throwing", async () => {
 
 test("requireHouseholdDoc returns a document from the caller's household", async () => {
   const t = convexTest(schema, modules);
-  const { householdId, ownIncomeId } = await seed(t);
+  const { householdId, ownEntryId } = await seed(t);
 
   const doc = await t.run((ctx) =>
-    requireHouseholdDoc(ctx, "income", ownIncomeId, householdId, "Income not found"),
+    requireHouseholdDoc(ctx, "savingsEntries", ownEntryId, householdId, "Savings entry not found"),
   );
 
-  expect(doc._id).toBe(ownIncomeId);
+  expect(doc._id).toBe(ownEntryId);
 });
 
 test("requireHouseholdDoc hides another household's document", async () => {
   const t = convexTest(schema, modules);
-  const { householdId, otherIncomeId } = await seed(t);
+  const { householdId, otherEntryId } = await seed(t);
 
   await expect(
     t.run((ctx) =>
-      requireHouseholdDoc(ctx, "income", otherIncomeId, householdId, "Income not found"),
+      requireHouseholdDoc(
+        ctx,
+        "savingsEntries",
+        otherEntryId,
+        householdId,
+        "Savings entry not found",
+      ),
     ),
-  ).rejects.toThrow("Income not found");
+  ).rejects.toThrow("Savings entry not found");
 });
 
 test("requireHouseholdDoc treats a deleted document as not found", async () => {
   const t = convexTest(schema, modules);
-  const { householdId, ownIncomeId } = await seed(t);
-  await t.run((ctx) => ctx.db.delete("income", ownIncomeId));
+  const { householdId, ownEntryId } = await seed(t);
+  await t.run((ctx) => ctx.db.delete("savingsEntries", ownEntryId));
 
   await expect(
     t.run((ctx) =>
-      requireHouseholdDoc(ctx, "income", ownIncomeId, householdId, "Income not found"),
+      requireHouseholdDoc(
+        ctx,
+        "savingsEntries",
+        ownEntryId,
+        householdId,
+        "Savings entry not found",
+      ),
     ),
-  ).rejects.toThrow("Income not found");
+  ).rejects.toThrow("Savings entry not found");
 });

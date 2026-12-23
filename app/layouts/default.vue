@@ -1,30 +1,30 @@
+<script setup lang="ts">
+import AppNav from "../components/ui/app-nav.vue";
+import AlertBanner from "../components/ui/alert-banner.vue";
+
+const client = useConvexClient();
+const connected = useState("connected", () => false);
+const online = useOnline();
+
+function refresh() {
+  connected.value = online.value && client.connectionState().isWebSocketConnected;
+}
+
+watch(online, refresh, { immediate: true });
+onScopeDispose(client.subscribeToConnectionState(refresh));
+</script>
+
 <template>
-  <div class="main-layout">
-    <AppHeader />
-    <main>
+  <div class="c-shell">
+    <main class="c-page">
+      <AlertBanner
+        v-if="!connected"
+        tone="offline"
+        role="status"
+        title="Disconnected · Balances may be out of date. Saving is paused."
+      />
       <slot />
     </main>
+    <AppNav />
   </div>
 </template>
-
-<style>
-.main-layout {
-  display: grid;
-  grid-template-areas: "main" "nav";
-  grid-template-columns: 1fr;
-  grid-template-rows: 1fr auto;
-  min-height: 100dvh;
-  container-type: inline-size;
-  container-name: main-container;
-
-  @media (width >= 500px) {
-    grid-template-areas: "nav main";
-    grid-template-columns: min-content auto;
-    grid-template-rows: 1fr;
-  }
-}
-
-main {
-  grid-area: main;
-}
-</style>

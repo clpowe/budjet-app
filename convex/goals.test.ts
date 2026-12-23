@@ -1,4 +1,4 @@
-/// <reference types="vite/client" />
+/// <reference types="vite-plus/client" />
 
 import { convexTest, type TestConvex } from "convex-test";
 import { expect, test } from "vitest";
@@ -393,4 +393,60 @@ test("refuses a one-hundred-and-first active item", async () => {
       status: "saving",
     }),
   ).rejects.toThrow("Move an item to Considering or Not now before planning another purchase");
+});
+
+test("returns goal detail with allocation and display names, and isolates households", async () => {
+  const t = convexTest(schema, modules);
+  const seeded = await seedHouseholds(t);
+  const asOwner = t.withIdentity({ tokenIdentifier: "test|owner" });
+  const asOther = t.withIdentity({ tokenIdentifier: "test|other" });
+
+  await t.run(async (ctx) => {
+    await ctx.db.patch("users", seeded.ownerId, { name: "Alex" });
+    await ctx.db.insert("savingsEntries", {
+      householdId: seeded.householdId,
+      label: "Seed",
+      notes: "",
+      amountCents: 12_500n,
+      kind: "deposit",
+      localDate: "2026-03-01",
+      createdAt: 0,
+    });
+  });
+
+  const detail = await asOwner.query(api.goals.getById, { goalId: seeded.tripId });
+  expect(detail).toMatchObject({
+    _id: seeded.tripId,
+    availableSavingsCents: 12_500n,
+    queuePosition: 2,
+    allocatedCents: 2_500n,
+    remainingCents: 5_500n,
+    createdByName: "Alex",
+    purchasedByName: null,
+  });
+
+  await expect(asOther.query(api.goals.getById, { goalId: seeded.tripId })).rejects.toThrow(
+    "Goal not found",
+  );
+});
+
+test("removes unpurchased goals and compacts the active queue", async () => {
+  const t = convexTest(schema, modules);
+  const seeded = await seedHouseholds(t);
+  const asOwner = t.withIdentity({ tokenIdentifier: "test|owner" });
+
+  const idea = await asOwner.mutation(api.goals.create, {
+    name: "Temporary idea",
+    estimatedCostCents: 1_000n,
+    priority: "low",
+    notes: "",
+  });
+  await asOwner.mutation(api.goals.remove, { goalId: idea._id });
+  expect(await t.run((ctx) => ctx.db.get("goals", idea._id))).toBeNull();
+
+  await asOwner.mutation(api.goals.remove, { goalId: seeded.cameraId });
+  const after = await asOwner.query(api.goals.list);
+  expect(after.active.map((goal) => [goal._id, goal.order, goal.queuePosition])).toEqual([
+    [seeded.tripId, 0, 1],
+  ]);
 });

@@ -1,12 +1,10 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
   addLocalDays,
-  addMonthsInTimeZone,
   formatLocalDate,
   countLocalDays,
   getLocalDateKey,
   getLocalDayBounds,
-  getLocalMonthPeriod,
   getNextLocalDate,
   getNextMonthStart,
 } from "../../shared/utils/local-date";
@@ -58,18 +56,6 @@ describe("getNextMonthStart", () => {
   });
 });
 
-describe("getLocalMonthPeriod", () => {
-  it("describes the local month to date", () => {
-    expect(getLocalMonthPeriod(Date.UTC(2026, 2, 10, 16), timeZone)).toEqual({
-      localMonth: "2026-03",
-      startLocalDate: "2026-03-01",
-      toDateEndExclusiveLocalDate: "2026-03-11",
-      currentLocalDate: "2026-03-10",
-      elapsedDays: 10,
-    });
-  });
-});
-
 describe("countLocalDays", () => {
   it("counts whole days from start (inclusive) to end (exclusive)", () => {
     expect(countLocalDays("2026-01-31", "2026-02-03")).toBe(3);
@@ -95,27 +81,6 @@ describe("addLocalDays", () => {
   it("rejects fractional days and invalid dates", () => {
     expect(() => addLocalDays("2026-03-10", 1.5)).toThrow("Days must be a whole number");
     expect(() => addLocalDays("2026-02-30", 1)).toThrow("Local date is invalid");
-  });
-});
-
-describe("addMonthsInTimeZone", () => {
-  it("keeps the household wall-clock time and clamps to the month's last day", () => {
-    // Jan 31, 9:00 pm in New York is Feb 1 in UTC.
-    const jan31Evening = Date.UTC(2026, 1, 1, 2);
-
-    expect(addMonthsInTimeZone(jan31Evening, 1, timeZone)).toBe(Date.UTC(2026, 2, 1, 2));
-    expect(getLocalDateKey(addMonthsInTimeZone(jan31Evening, 1, timeZone), timeZone)).toBe(
-      "2026-02-28",
-    );
-    expect(getLocalDateKey(addMonthsInTimeZone(jan31Evening, -1, timeZone), timeZone)).toBe(
-      "2025-12-31",
-    );
-  });
-
-  it("crosses a DST change without shifting the local time", () => {
-    const feb15Noon = Date.UTC(2026, 1, 15, 17);
-
-    expect(addMonthsInTimeZone(feb15Noon, 1, timeZone)).toBe(Date.UTC(2026, 2, 15, 16));
   });
 });
 

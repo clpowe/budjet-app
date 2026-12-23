@@ -1,771 +1,269 @@
-/// <reference types="vite/client" />
+/// <reference types="vite-plus/client" />
 
 import { convexTest, type TestConvex } from "convex-test";
 import { afterEach, expect, test, vi } from "vitest";
 import { api } from "./_generated/api";
-import { getSavingsSnapshot } from "./lib/savings_account";
-import type { Id } from "./_generated/dataModel";
-import type { MutationCtx } from "./_generated/server";
 import schema from "./schema";
-import { getLocalDateKey } from "../shared/utils/local-date";
-import { allocateSavings } from "../shared/utils/goal-allocation";
-import { previewGoalPurchase } from "../app/utils/goal-allocations";
+import { insertHousehold, testIdentity } from "./test_utils/seed";
 
 const modules = import.meta.glob("./**/*.ts");
 
-const serverNow = Date.UTC(2026, 2, 10, 16);
-const purchaseLocalDate = "2026-03-10";
+const march11 = Date.UTC(2026, 2, 11, 16);
 
 afterEach(() => {
   vi.useRealTimers();
 });
 
-type SeedOptions = {
-  allowanceCents?: bigint;
-  estimatedCostCents?: bigint;
-  /** Savings position at the start of March 10. Ignored when `firstEligibleLocalDate` is given. */
-  positionCents?: bigint;
-  /** Start savings on this date with no spending since. */
-  firstEligibleLocalDate?: string;
-};
-
-/**
- * Starts savings so that, on March 10, `positionCents` is available: enough
- * whole closed days to earn it, with one rollup holding the shortfall.
- */
-async function seedSavingsPosition(
-  ctx: MutationCtx,
-  householdId: Id<"households">,
-  allowanceCents: bigint,
-  positionCents: bigint,
-) {
-  const closedDays =
-    positionCents > 0n ? (positionCents + allowanceCents - 1n) / allowanceCents : 1n;
-  const startLocalDate = getLocalDateKey(
-    serverNow - Number(closedDays) * 86_400_000,
-    "America/New_York",
-  );
-  const spentCents = closedDays * allowanceCents - positionCents;
-
-  await ctx.db.patch(householdId, { savingsStartLocalDate: startLocalDate });
-
-  if (spentCents > 0n) {
-    await ctx.db.insert("dailyBudgetTotals", {
-      householdId,
-      localDate: startLocalDate,
-      totalSpentCents: spentCents,
-      spentFromSavingsCents: 0n,
-      updatedAt: 0,
-    });
-  }
-}
-
-async function seedPurchaseHouseholds(
-  t: TestConvex<typeof schema>,
-  {
-    allowanceCents = 5_000n,
-    estimatedCostCents = 10_000n,
-    positionCents = 10_000n,
-    firstEligibleLocalDate,
-  }: SeedOptions = {},
-) {
+async function seedGoalHousehold(t: TestConvex<typeof schema>) {
   return await t.run(async (ctx) => {
-    const ownerId = await ctx.db.insert("users", {
-      identityKey: "test|owner",
-      email: "owner@example.com",
-      role: "owner",
-      createdAt: 0,
-    });
-    const otherOwnerId = await ctx.db.insert("users", {
-      identityKey: "test|other",
-      email: "other@example.com",
-      role: "owner",
-      createdAt: 0,
-    });
-
-    const householdId = await ctx.db.insert("households", {
-      name: "Primary household",
+    const primary = await insertHousehold(ctx, {
+      owner: "owner",
+      members: ["member"],
       inviteCode: "PRIMARY",
-      ownerId,
-      allowanceCents,
-      timeZone: "America/New_York",
-      createdAt: 0,
     });
-    const otherHouseholdId = await ctx.db.insert("households", {
-      name: "Other household",
-      inviteCode: "OTHER",
-      ownerId: otherOwnerId,
-      allowanceCents,
-      timeZone: "America/New_York",
-      createdAt: 0,
-    });
+    const other = await insertHousehold(ctx, { owner: "other", inviteCode: "OTHER01" });
 
-    await ctx.db.patch(ownerId, { householdId });
-    await ctx.db.patch(otherOwnerId, { householdId: otherHouseholdId });
+    await ctx.db.insert("savingsEntries", {
+      householdId: primary.householdId,
+      label: "Initial pool",
+      notes: "",
+      amountCents: 30_000n,
+      kind: "deposit",
+      localDate: "2026-03-01",
+      createdAt: 0,
+    });
 
     const cameraId = await ctx.db.insert("goals", {
-      householdId,
+      householdId: primary.householdId,
       name: "Camera",
-      estimatedCostCents,
+      estimatedCostCents: 20_000n,
       priority: "high",
-      notes: "",
+      notes: "Mirrorless",
       status: "saving",
       order: 0,
-      createdBy: ownerId,
-      updatedBy: ownerId,
+      createdBy: primary.ownerId,
+      updatedBy: primary.ownerId,
       createdAt: 1,
       updatedAt: 1,
     });
+
     const tripId = await ctx.db.insert("goals", {
-      householdId,
+      householdId: primary.householdId,
       name: "Trip",
-      estimatedCostCents: 8_000n,
+      estimatedCostCents: 25_000n,
       priority: "medium",
       notes: "",
       status: "saving",
       order: 1,
-      createdBy: ownerId,
-      updatedBy: ownerId,
+      createdBy: primary.ownerId,
+      updatedBy: primary.ownerId,
       createdAt: 2,
       updatedAt: 2,
     });
 
-    await ctx.db.insert("goals", {
-      householdId: otherHouseholdId,
-      name: "Other camera",
-      estimatedCostCents: 10_000n,
-      priority: "high",
-      notes: "",
-      status: "saving",
-      order: 0,
-      createdBy: otherOwnerId,
-      updatedBy: otherOwnerId,
-      createdAt: 3,
-      updatedAt: 3,
-    });
-
-    if (firstEligibleLocalDate === undefined) {
-      await seedSavingsPosition(ctx, householdId, allowanceCents, positionCents);
-    } else {
-      await ctx.db.patch(householdId, { savingsStartLocalDate: firstEligibleLocalDate });
-    }
-
-    return {
-      householdId,
-      otherHouseholdId,
-      ownerId,
-      otherOwnerId,
-      cameraId,
-      tripId,
-    };
+    return { primary, other, cameraId, tripId };
   });
 }
 
-type SeededPurchase = Awaited<ReturnType<typeof seedPurchaseHouseholds>>;
-
-function activeGoalsInOrder<G extends { status: string; order?: number }>(goals: G[]): G[] {
-  return goals
-    .filter((goal) => goal.status === "saving")
-    .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
-}
-
-async function readSnapshot(
-  t: TestConvex<typeof schema>,
-  householdId: SeededPurchase["householdId"],
-) {
-  return await t.run(async (ctx) => {
-    const household = await ctx.db.get(householdId);
-
-    if (!household) {
-      throw new Error("Expected household");
-    }
-
-    const savings = await getSavingsSnapshot(ctx, household, Date.now());
-    const expenses = await ctx.db
-      .query("expenses")
-      .withIndex("by_household_and_local_date", (q) => q.eq("householdId", householdId))
-      .collect();
-    const rollups = await ctx.db
-      .query("dailyBudgetTotals")
-      .withIndex("by_household_and_local_date", (q) => q.eq("householdId", householdId))
-      .collect();
-    const goals = await ctx.db
-      .query("goals")
-      .withIndex("by_household_and_status", (q) => q.eq("householdId", householdId))
-      .collect();
-
-    return { savings, expenses, rollups, goals };
-  });
-}
-
-test.each([
-  {
-    name: "fully funds an estimate-matching purchase",
-    estimateCents: 10_000n,
-    actualAmountCents: 10_000n,
-    availableSavingsCents: 10_000n,
-    fromSavingsCents: 10_000n,
-    budgetImpactCents: 0n,
-  },
-  {
-    name: "partially funds an over-estimate purchase",
-    estimateCents: 10_000n,
-    actualAmountCents: 12_000n,
-    availableSavingsCents: 10_000n,
-    fromSavingsCents: 10_000n,
-    budgetImpactCents: 2_000n,
-  },
-  {
-    name: "fully funds an over-estimate purchase when savings is available",
-    estimateCents: 10_000n,
-    actualAmountCents: 12_000n,
-    availableSavingsCents: 15_000n,
-    fromSavingsCents: 12_000n,
-    budgetImpactCents: 0n,
-  },
-  {
-    name: "uses the ordinary budget when no savings is available",
-    estimateCents: 10_000n,
-    actualAmountCents: 12_000n,
-    availableSavingsCents: 0n,
-    fromSavingsCents: 0n,
-    budgetImpactCents: 12_000n,
-  },
-])(
-  "$name",
-  async ({
-    estimateCents,
-    actualAmountCents,
-    availableSavingsCents,
-    fromSavingsCents,
-    budgetImpactCents,
-  }) => {
-    vi.useFakeTimers();
-    vi.setSystemTime(serverNow);
-
-    const t = convexTest(schema, modules);
-    const seeded = await seedPurchaseHouseholds(t, {
-      estimatedCostCents: estimateCents,
-      positionCents: availableSavingsCents,
-    });
-    const asOwner = t.withIdentity({ tokenIdentifier: "test|owner" });
-
-    await asOwner.mutation(api.goals.purchase, {
-      goalId: seeded.cameraId,
-      actualAmountCents,
-      purchaseLocalDate,
-    });
-
-    const snapshot = await readSnapshot(t, seeded.householdId);
-    const expense = snapshot.expenses.find((candidate) => candidate.goalId === seeded.cameraId);
-    const rollup = snapshot.rollups.find((candidate) => candidate.localDate === purchaseLocalDate);
-    const camera = snapshot.goals.find((item) => item._id === seeded.cameraId);
-    const trip = snapshot.goals.find((item) => item._id === seeded.tripId);
-
-    expect(snapshot.expenses).toHaveLength(1);
-    expect(expense).toMatchObject({
-      householdId: seeded.householdId,
-      name: "Camera",
-      amountCents: actualAmountCents,
-      goalId: seeded.cameraId,
-      fromSavingsCents,
-    });
-    expect(snapshot.savings.positionCents).toBe(availableSavingsCents - fromSavingsCents);
-    expect(camera).toMatchObject({
-      status: "purchased",
-      purchasedBy: seeded.ownerId,
-      purchasedAt: serverNow,
-      expenseId: expense?._id,
-      updatedBy: seeded.ownerId,
-    });
-    expect(camera?.order).toBeUndefined();
-    expect(trip).toMatchObject({
-      status: "saving",
-      order: 0,
-    });
-    expect(rollup).toMatchObject({
-      totalSpentCents: actualAmountCents,
-      spentFromSavingsCents: fromSavingsCents,
-    });
-    expect(rollup!.totalSpentCents - rollup!.spentFromSavingsCents).toBe(budgetImpactCents);
-  },
-);
-
-test.each([
-  {
-    name: "takes progress from the end of the queue when the first item overruns",
-    positionCents: 20_000n,
-    addThirdGoal: true,
-    buyTrip: false,
-    actualAmountCents: 12_000n,
-    remainingAllocations: [8_000n, 0n],
-  },
-  {
-    name: "takes progress from an earlier item when buying the last item",
-    positionCents: 8_000n,
-    addThirdGoal: false,
-    buyTrip: true,
-    actualAmountCents: 6_000n,
-    remainingAllocations: [2_000n],
-  },
-  {
-    name: "uses unallocated surplus without reducing progress",
-    positionCents: 22_000n,
-    addThirdGoal: false,
-    buyTrip: false,
-    actualAmountCents: 12_000n,
-    remainingAllocations: [8_000n],
-  },
-  {
-    name: "preserves progress when the purchase costs less than estimated",
-    positionCents: 15_000n,
-    addThirdGoal: false,
-    buyTrip: false,
-    actualAmountCents: 8_000n,
-    remainingAllocations: [7_000n],
-  },
-  {
-    name: "leaves the remaining allocation at zero when no savings is available",
-    positionCents: 0n,
-    addThirdGoal: false,
-    buyTrip: false,
-    actualAmountCents: 12_000n,
-    remainingAllocations: [0n],
-  },
-  {
-    name: "preserves progress when savings exactly covers both estimates",
-    positionCents: 18_000n,
-    addThirdGoal: false,
-    buyTrip: false,
-    actualAmountCents: 10_000n,
-    remainingAllocations: [8_000n],
-  },
-  {
-    name: "reports the loss when only one other item remains",
-    positionCents: 15_000n,
-    addThirdGoal: false,
-    buyTrip: false,
-    actualAmountCents: 12_000n,
-    remainingAllocations: [3_000n],
-  },
-])(
-  "purchase preview $name",
-  async ({ positionCents, addThirdGoal, buyTrip, actualAmountCents, remainingAllocations }) => {
-    vi.useFakeTimers();
-    vi.setSystemTime(serverNow);
-
-    const t = convexTest(schema, modules);
-    const seeded = await seedPurchaseHouseholds(t, {
-      allowanceCents: positionCents === 0n ? 5_000n : positionCents,
-      // One closed day with no spending earns exactly `positionCents`.
-      firstEligibleLocalDate: positionCents === 0n ? purchaseLocalDate : "2026-03-09",
-    });
-
-    if (addThirdGoal) {
-      await t.run(async (ctx) => {
-        await ctx.db.insert("goals", {
-          householdId: seeded.householdId,
-          name: "Bike",
-          estimatedCostCents: 5_000n,
-          priority: "medium",
-          notes: "",
-          status: "saving",
-          order: 2,
-          createdBy: seeded.ownerId,
-          updatedBy: seeded.ownerId,
-          createdAt: 4,
-          updatedAt: 4,
-        });
-      });
-    }
-
-    const asOwner = t.withIdentity({ tokenIdentifier: "test|owner" });
-    const goalId = buyTrip ? seeded.tripId : seeded.cameraId;
-    const before = await asOwner.query(api.savings.getSummary, { now: serverNow });
-    const beforeSnapshot = await readSnapshot(t, seeded.householdId);
-    // The dialog's local preview must match what the server records.
-    const preview = previewGoalPurchase(
-      before.availableSavingsCents,
-      activeGoalsInOrder(beforeSnapshot.goals),
-      goalId,
-      actualAmountCents,
-    );
-    if (!preview) throw new Error("Expected the goal to be in the active queue");
-
-    const purchase = await asOwner.mutation(api.goals.purchase, {
-      goalId,
-      actualAmountCents,
-      purchaseLocalDate,
-    });
-    const after = await asOwner.query(api.savings.getSummary, { now: serverNow });
-    const snapshot = await readSnapshot(t, seeded.householdId);
-    const expense = snapshot.expenses.find((candidate) => candidate.goalId === goalId);
-
-    expect(purchase.status).toBe("ok");
-    expect(before.availableSavingsCents).toBe(positionCents);
-    const beforeAllocations = allocateSavings(
-      before.availableSavingsCents,
-      activeGoalsInOrder(beforeSnapshot.goals),
-    );
-    const afterAllocations = allocateSavings(
-      after.availableSavingsCents,
-      activeGoalsInOrder(snapshot.goals),
-    );
-    expect(afterAllocations.map(({ allocatedCents }) => allocatedCents)).toEqual(
-      remainingAllocations,
-    );
-    expect(preview.fromSavingsCents).toBe(expense?.fromSavingsCents);
-    expect(preview.fromSavingsCents).toBe(purchase.fromSavingsCents);
-    expect(preview.budgetImpactCents).toBe(purchase.budgetImpactCents);
-    expect(preview.budgetImpactCents).toBe(actualAmountCents - preview.fromSavingsCents);
-
-    const impacts = afterAllocations.flatMap((allocation) => {
-      const previous = beforeAllocations.find((item) => item.goal._id === allocation.goal._id);
-      if (!previous) {
-        throw new Error("Expected the remaining goal's original allocation");
-      }
-
-      const lostCents = previous.allocatedCents - allocation.allocatedCents;
-      return lostCents > 0n
-        ? [
-            {
-              goalId: allocation.goal._id,
-              name: allocation.goal.name,
-              lostCents,
-              allocatedCentsAfter: allocation.allocatedCents,
-            },
-          ]
-        : [];
-    });
-    expect(preview).toHaveProperty("progressLosses", impacts);
-  },
-);
-
-test("recalculates funding from current server state instead of trusting a stale preview", async () => {
+test("purchases a goal via savingsEntries without creating an expense", async () => {
   vi.useFakeTimers();
-  vi.setSystemTime(serverNow);
+  vi.setSystemTime(march11);
 
   const t = convexTest(schema, modules);
-  const seeded = await seedPurchaseHouseholds(t, {
-    positionCents: 15_000n,
-  });
-  const asOwner = t.withIdentity({ tokenIdentifier: "test|owner" });
+  const { primary, cameraId, tripId } = await seedGoalHousehold(t);
+  const asMember = t.withIdentity(testIdentity("member"));
 
-  const before = await asOwner.query(api.savings.getSummary, { now: serverNow });
-  const preview = previewGoalPurchase(
-    before.availableSavingsCents,
-    activeGoalsInOrder((await readSnapshot(t, seeded.householdId)).goals),
-    seeded.cameraId,
-    12_000n,
-  );
-
-  expect(preview).toMatchObject({
-    fromSavingsCents: 12_000n,
-    budgetImpactCents: 0n,
-  });
-
-  await asOwner.mutation(api.expenses.createExpense, {
-    name: "Unexpected repair",
-    notes: "",
-    amountCents: 10_000n,
-    localDate: "2026-03-10",
-  });
-
-  await asOwner.mutation(api.goals.purchase, {
-    goalId: seeded.cameraId,
-    actualAmountCents: 12_000n,
-    purchaseLocalDate,
-  });
-
-  const snapshot = await readSnapshot(t, seeded.householdId);
-  const purchaseExpense = snapshot.expenses.find((expense) => expense.goalId === seeded.cameraId);
-
-  expect(purchaseExpense).toMatchObject({
-    amountCents: 12_000n,
-    fromSavingsCents: 10_000n,
-  });
-  expect((purchaseExpense?.amountCents ?? 0n) - (purchaseExpense?.fromSavingsCents ?? 0n)).toBe(
-    2_000n,
-  );
-  expect(snapshot.savings.positionCents).toBe(5_000n);
-});
-
-test("serializes competing purchases so the same savings cannot be spent twice", async () => {
-  vi.useFakeTimers();
-  vi.setSystemTime(serverNow);
-
-  const t = convexTest(schema, modules);
-  const seeded = await seedPurchaseHouseholds(t, {
-    positionCents: 10_000n,
-  });
-  const asOwner = t.withIdentity({ tokenIdentifier: "test|owner" });
-
-  await Promise.all([
-    asOwner.mutation(api.goals.purchase, {
-      goalId: seeded.cameraId,
-      actualAmountCents: 10_000n,
-      purchaseLocalDate,
-    }),
-    asOwner.mutation(api.goals.purchase, {
-      goalId: seeded.tripId,
-      actualAmountCents: 10_000n,
-      purchaseLocalDate,
-    }),
+  const before = await asMember.query(api.goals.list, {});
+  expect(before.availableSavingsCents).toBe(30_000n);
+  expect(before.active.map((goal) => [goal._id, goal.queuePosition, goal.allocatedCents])).toEqual([
+    [cameraId, 1, 20_000n],
+    [tripId, 2, 10_000n],
   ]);
 
-  const snapshot = await readSnapshot(t, seeded.householdId);
-  const purchaseExpenses = snapshot.expenses.filter((expense) => expense.goalId !== undefined);
+  const result = await asMember.mutation(api.goals.purchase, {
+    goalId: cameraId,
+    actualAmountCents: 18_500n,
+    localDate: "2026-03-11",
+  });
 
-  expect(purchaseExpenses).toHaveLength(2);
-  expect(
-    purchaseExpenses.reduce((sum, expense) => sum + (expense.fromSavingsCents ?? 0n), 0n),
-  ).toBe(10_000n);
-  expect(snapshot.savings.positionCents).toBe(0n);
-  expect(
-    snapshot.goals
-      .filter((item) => item._id === seeded.cameraId || item._id === seeded.tripId)
-      .map((item) => item.status),
-  ).toEqual(["purchased", "purchased"]);
+  expect(result.status).toBe("ok");
+  expect(result.actualCostCents).toBe(18_500n);
+
+  const expenses = await t.run(async (ctx) =>
+    ctx.db
+      .query("expenses")
+      .withIndex("by_household_and_local_date", (q) => q.eq("householdId", primary.householdId))
+      .collect(),
+  );
+  expect(expenses).toEqual([]);
+
+  const entry = await t.run(async (ctx) => ctx.db.get("savingsEntries", result.savingsEntryId));
+  expect(entry).toMatchObject({
+    householdId: primary.householdId,
+    label: "Camera",
+    notes: "Mirrorless",
+    amountCents: -18_500n,
+    kind: "purchase",
+    localDate: "2026-03-11",
+    goalId: cameraId,
+    enteredBy: primary.memberIds[0],
+  });
+
+  const after = await asMember.query(api.goals.list, {});
+  expect(after.availableSavingsCents).toBe(11_500n);
+  expect(after.active.map((goal) => [goal._id, goal.queuePosition, goal.allocatedCents])).toEqual([
+    [tripId, 1, 11_500n],
+  ]);
+  expect(after.purchased[0]).toMatchObject({
+    _id: cameraId,
+    status: "purchased",
+    savingsEntryId: result.savingsEntryId,
+    actualCostCents: 18_500n,
+  });
 });
 
-test("blocks cross-household, future-date, and client-timed purchases", async () => {
+test("rejects future purchase dates, non-active goals, and cross-household purchases", async () => {
   vi.useFakeTimers();
-  vi.setSystemTime(serverNow);
+  vi.setSystemTime(march11);
 
   const t = convexTest(schema, modules);
-  const seeded = await seedPurchaseHouseholds(t);
-  const asOwner = t.withIdentity({ tokenIdentifier: "test|owner" });
-  const asOther = t.withIdentity({ tokenIdentifier: "test|other" });
+  const { cameraId } = await seedGoalHousehold(t);
+  const asOwner = t.withIdentity(testIdentity("owner"));
+  const asOther = t.withIdentity(testIdentity("other"));
+
+  await expect(
+    asOwner.mutation(api.goals.purchase, {
+      goalId: cameraId,
+      actualAmountCents: 10_000n,
+      localDate: "2026-03-12",
+    }),
+  ).rejects.toThrow("Purchase date cannot be in the future");
 
   await expect(
     asOther.mutation(api.goals.purchase, {
-      goalId: seeded.cameraId,
+      goalId: cameraId,
       actualAmountCents: 10_000n,
-      purchaseLocalDate,
+      localDate: "2026-03-11",
     }),
   ).rejects.toThrow("Goal not found");
 
+  const idea = await asOwner.mutation(api.goals.create, {
+    name: "Idea",
+    estimatedCostCents: 5_000n,
+    priority: "low",
+    notes: "",
+  });
+
   await expect(
     asOwner.mutation(api.goals.purchase, {
-      goalId: seeded.cameraId,
-      actualAmountCents: 10_000n,
-      purchaseLocalDate: "2026-03-11",
+      goalId: idea._id,
+      actualAmountCents: 5_000n,
+      localDate: "2026-03-11",
     }),
-  ).rejects.toThrow();
-
-  await expect(
-    asOwner.mutation(api.goals.purchase, {
-      goalId: seeded.cameraId,
-      actualAmountCents: 10_000n,
-      purchaseLocalDate,
-      // @ts-expect-error Purchase mutations must never accept client time.
-      now: serverNow + 86_400_000,
-    }),
-  ).rejects.toThrow();
-
-  const snapshot = await readSnapshot(t, seeded.householdId);
-
-  expect(snapshot.expenses).toEqual([]);
-  expect(snapshot.savings.positionCents).toBe(10_000n);
-  expect(snapshot.goals.find((item) => item._id === seeded.cameraId)).toMatchObject({
-    status: "saving",
-  });
+  ).rejects.toThrow("Only goals being saved for can be purchased");
 });
 
-test("corrects the linked purchase in place and recalculates exact funding", async () => {
+test("corrects and undoes a goal purchase by updating or deleting its savings entry", async () => {
   vi.useFakeTimers();
-  vi.setSystemTime(serverNow);
+  vi.setSystemTime(march11);
 
   const t = convexTest(schema, modules);
-  const seeded = await seedPurchaseHouseholds(t, {
-    positionCents: 10_000n,
-  });
-  const asOwner = t.withIdentity({ tokenIdentifier: "test|owner" });
+  const { cameraId, tripId } = await seedGoalHousehold(t);
+  const asOwner = t.withIdentity(testIdentity("owner"));
 
-  await asOwner.mutation(api.goals.purchase, {
-    goalId: seeded.cameraId,
-    actualAmountCents: 12_000n,
-    purchaseLocalDate,
+  const bought = await asOwner.mutation(api.goals.purchase, {
+    goalId: cameraId,
+    actualAmountCents: 20_000n,
+    localDate: "2026-03-10",
   });
 
-  const purchased = await readSnapshot(t, seeded.householdId);
-  const originalExpense = purchased.expenses.find((expense) => expense.goalId === seeded.cameraId);
-
-  if (!originalExpense) {
-    throw new Error("Expected the linked purchase expense");
-  }
-
-  await asOwner.mutation(api.goals.correctPurchase, {
-    goalId: seeded.cameraId,
-    actualAmountCents: 8_000n,
+  const corrected = await asOwner.mutation(api.goals.correctPurchase, {
+    goalId: cameraId,
+    actualAmountCents: 22_000n,
   });
 
-  const corrected = await readSnapshot(t, seeded.householdId);
-  const correctedExpense = corrected.expenses.find((expense) => expense.goalId === seeded.cameraId);
-  const rollup = corrected.rollups.find((candidate) => candidate.localDate === purchaseLocalDate);
-
-  expect(corrected.expenses).toHaveLength(1);
-  expect(correctedExpense).toMatchObject({
-    _id: originalExpense._id,
-    amountCents: 8_000n,
-    fromSavingsCents: 8_000n,
-    goalId: seeded.cameraId,
-  });
-  expect(rollup).toMatchObject({
-    totalSpentCents: 8_000n,
-    spentFromSavingsCents: 8_000n,
-  });
-  expect(corrected.savings.positionCents).toBe(2_000n);
-  expect(corrected.goals.find((item) => item._id === seeded.cameraId)).toMatchObject({
-    status: "purchased",
-    expenseId: originalExpense._id,
-  });
-});
-
-test("undoes a purchase, reverses its rollup, and restores the item at the queue bottom", async () => {
-  vi.useFakeTimers();
-  vi.setSystemTime(serverNow);
-
-  const t = convexTest(schema, modules);
-  const seeded = await seedPurchaseHouseholds(t, {
-    positionCents: 10_000n,
-  });
-  const asOwner = t.withIdentity({ tokenIdentifier: "test|owner" });
-
-  await asOwner.mutation(api.goals.purchase, {
-    goalId: seeded.cameraId,
-    actualAmountCents: 12_000n,
-    purchaseLocalDate,
-  });
-
-  const purchased = await readSnapshot(t, seeded.householdId);
-  const originalExpense = purchased.expenses.find((expense) => expense.goalId === seeded.cameraId);
-
-  if (!originalExpense) {
-    throw new Error("Expected the linked purchase expense");
-  }
-
-  await asOwner.mutation(api.goals.undoPurchase, { goalId: seeded.cameraId });
-
-  const undone = await readSnapshot(t, seeded.householdId);
-  const camera = undone.goals.find((item) => item._id === seeded.cameraId);
-  const trip = undone.goals.find((item) => item._id === seeded.tripId);
-  const rollup = undone.rollups.find((candidate) => candidate.localDate === purchaseLocalDate);
-
-  expect(undone.expenses).toEqual([]);
-  expect(rollup).toMatchObject({
-    totalSpentCents: 0n,
-    spentFromSavingsCents: 0n,
-  });
-  expect(undone.savings.positionCents).toBe(10_000n);
-  expect(trip).toMatchObject({
-    status: "saving",
-    order: 0,
-  });
-  expect(camera).toMatchObject({
-    status: "saving",
-    order: 1,
-    updatedBy: seeded.ownerId,
-  });
-  expect(camera?.purchasedBy).toBeUndefined();
-  expect(camera?.purchasedAt).toBeUndefined();
-  expect(camera?.expenseId).toBeUndefined();
-});
-
-const march12AtNoonNewYork = Date.UTC(2026, 2, 12, 16);
-
-async function purchaseCameraOnMarch10(t: TestConvex<typeof schema>) {
-  vi.useFakeTimers();
-  vi.setSystemTime(serverNow);
-
-  const seeded = await seedPurchaseHouseholds(t, { positionCents: 10_000n });
-  const asOwner = t.withIdentity({ tokenIdentifier: "test|owner" });
-
-  // $120 against a $100 savings: $100 from savings, $20 budget impact on March 10.
-  await asOwner.mutation(api.goals.purchase, {
-    goalId: seeded.cameraId,
-    actualAmountCents: 12_000n,
-    purchaseLocalDate,
-  });
-
-  return { seeded, asOwner };
-}
-
-test("correcting a past purchase recomputes funding without it and corrects the closed day", async () => {
-  const t = convexTest(schema, modules);
-  const { seeded, asOwner } = await purchaseCameraOnMarch10(t);
-
-  vi.setSystemTime(march12AtNoonNewYork);
-
-  const result = await asOwner.mutation(api.goals.correctPurchase, {
-    goalId: seeded.cameraId,
-    actualAmountCents: 8_000n,
-  });
-
-  // Without the purchase the savings would be $100 + $50 + $50 = $200, so the
-  // corrected $80 is fully savings-funded.
-  expect(result).toMatchObject({
+  expect(corrected).toEqual({
     status: "ok",
-    fromSavingsCents: 8_000n,
-    budgetImpactCents: 0n,
+    savingsEntryId: bought.savingsEntryId,
+    actualCostCents: 22_000n,
   });
 
-  const corrected = await readSnapshot(t, seeded.householdId);
-
-  expect(corrected.rollups.find((rollup) => rollup.localDate === purchaseLocalDate)).toMatchObject({
-    totalSpentCents: 8_000n,
-    spentFromSavingsCents: 8_000n,
+  expect(await asOwner.query(api.savings.getSummary, {})).toEqual({
+    balanceCents: 8_000n,
+    availableSavingsCents: 8_000n,
+    depositsCents: 30_000n,
+    withdrawalsCents: 0n,
+    purchasesCents: 22_000n,
   });
-  expect(corrected.savings.positionCents).toBe(12_000n);
+
+  const detail = await asOwner.query(api.goals.getById, { goalId: cameraId });
+  expect(detail).toMatchObject({
+    _id: cameraId,
+    status: "purchased",
+    actualCostCents: 22_000n,
+    queuePosition: null,
+  });
+
+  await asOwner.mutation(api.goals.undoPurchase, { goalId: cameraId });
+
+  expect(
+    await t.run(async (ctx) => ctx.db.get("savingsEntries", bought.savingsEntryId)),
+  ).toBeNull();
+  expect(await asOwner.query(api.savings.getSummary, {})).toMatchObject({
+    balanceCents: 30_000n,
+    purchasesCents: 0n,
+  });
+
+  const afterUndo = await asOwner.query(api.goals.list, {});
+  expect(afterUndo.active.map((goal) => [goal._id, goal.order])).toEqual([
+    [tripId, 0],
+    [cameraId, 1],
+  ]);
+  expect(afterUndo.purchased).toEqual([]);
 });
 
-test("undoing a closed-day purchase after a time-zone change reverses its original day", async () => {
-  const t = convexTest(schema, modules);
-  const { seeded, asOwner } = await purchaseCameraOnMarch10(t);
-
-  // The purchase is stamped at midnight New York (05:00 UTC), which is still
-  // March 9 in Honolulu. It must stay on March 10.
-  await t.run(async (ctx) => {
-    await ctx.db.patch("households", seeded.householdId, { timeZone: "Pacific/Honolulu" });
-  });
-  vi.setSystemTime(march12AtNoonNewYork);
-
-  await expect(
-    asOwner.mutation(api.goals.undoPurchase, { goalId: seeded.cameraId }),
-  ).resolves.toEqual({ status: "ok" });
-
-  const undone = await readSnapshot(t, seeded.householdId);
-
-  expect(undone.expenses).toEqual([]);
-  expect(undone.rollups.find((rollup) => rollup.localDate === "2026-03-09")).toBeUndefined();
-  expect(undone.rollups.find((rollup) => rollup.localDate === purchaseLocalDate)).toMatchObject({
-    totalSpentCents: 0n,
-    spentFromSavingsCents: 0n,
-  });
-  // $100 start + $50 (Mar 10, corrected) + $50 (Mar 11), as if never bought.
-  expect(undone.savings.positionCents).toBe(20_000n);
-});
-
-test("pays a purchase dated before savings started entirely from the daily budget", async () => {
+test("keeps the purchase intact when undo fails because the active queue is full", async () => {
   vi.useFakeTimers();
-  vi.setSystemTime(serverNow);
+  vi.setSystemTime(march11);
 
   const t = convexTest(schema, modules);
-  const seeded = await seedPurchaseHouseholds(t, { positionCents: 10_000n });
-  const asOwner = t.withIdentity({ tokenIdentifier: "test|owner" });
+  const { primary, cameraId } = await seedGoalHousehold(t);
+  const asOwner = t.withIdentity(testIdentity("owner"));
 
-  // Savings started March 8; a March 5 purchase must not borrow from them,
-  // because a day before the start is never part of the savings position.
-  await expect(
-    asOwner.mutation(api.goals.purchase, {
-      goalId: seeded.cameraId,
-      actualAmountCents: 4_000n,
-      purchaseLocalDate: "2026-03-05",
-    }),
-  ).resolves.toMatchObject({ status: "ok", fromSavingsCents: 0n, budgetImpactCents: 4_000n });
+  const bought = await asOwner.mutation(api.goals.purchase, {
+    goalId: cameraId,
+    actualAmountCents: 10_000n,
+    localDate: "2026-03-11",
+  });
 
-  const snapshot = await readSnapshot(t, seeded.householdId);
+  await t.run(async (ctx) => {
+    for (let order = 1; order < 100; order += 1) {
+      await ctx.db.insert("goals", {
+        householdId: primary.householdId,
+        name: `Active ${order}`,
+        estimatedCostCents: 1_000n,
+        priority: "low",
+        notes: "",
+        status: "saving",
+        order,
+        createdBy: primary.ownerId,
+        updatedBy: primary.ownerId,
+        createdAt: order,
+        updatedAt: order,
+      });
+    }
+  });
 
-  expect(snapshot.expenses).toEqual([expect.objectContaining({ fromSavingsCents: 0n })]);
-  expect(snapshot.savings.positionCents).toBe(10_000n);
+  await expect(asOwner.mutation(api.goals.undoPurchase, { goalId: cameraId })).rejects.toThrow(
+    "Move an item to Considering or Not now before undoing this purchase",
+  );
+
+  expect(
+    await t.run(async (ctx) => ctx.db.get("savingsEntries", bought.savingsEntryId)),
+  ).not.toBeNull();
+  expect(await t.run(async (ctx) => ctx.db.get("goals", cameraId))).toMatchObject({
+    status: "purchased",
+    savingsEntryId: bought.savingsEntryId,
+    actualCostCents: 10_000n,
+  });
 });

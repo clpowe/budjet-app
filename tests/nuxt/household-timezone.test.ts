@@ -1,8 +1,13 @@
 import { mockNuxtImport } from "@nuxt/test-utils/runtime";
 import { flushPromises, mount } from "@vue/test-utils";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
-// @ts-expect-error Nuxt transforms Vue SFC imports in this test project.
-import HouseholdPage from "../../app/pages/household.vue";
+import type { DefineComponent } from "vue";
+
+const householdPagePath = "../../app/pages/household.vue";
+const householdPages = import.meta.glob<DefineComponent>("../../app/pages/household.vue", {
+  eager: true,
+  import: "default",
+});
 
 const state = vi.hoisted(() => ({
   household: {
@@ -24,6 +29,7 @@ const state = vi.hoisted(() => ({
   },
 }));
 
+mockNuxtImport("useState", () => () => ({ value: true }));
 mockNuxtImport("useHousehold", () => {
   return () => ({
     household: state.household,
@@ -38,10 +44,13 @@ mockNuxtImport("useConvexUser", () => {
 });
 
 function mountPage() {
+  const HouseholdPage = householdPages[householdPagePath];
+  if (!HouseholdPage) throw new Error(`Missing test page ${householdPagePath}`);
+
   return mount(HouseholdPage, {
     global: {
       stubs: {
-        Icon: true,
+        AccountExit: true,
       },
     },
   });

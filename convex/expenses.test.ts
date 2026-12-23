@@ -1,9 +1,8 @@
-/// <reference types="vite/client" />
+/// <reference types="vite-plus/client" />
 
 import { convexTest, type TestConvex } from "convex-test";
 import { afterEach, expect, test, vi } from "vitest";
 import { api } from "./_generated/api";
-import { getSavingsSnapshot } from "./lib/savings_account";
 import schema from "./schema";
 import { insertHousehold } from "./test_utils/seed";
 
@@ -31,37 +30,10 @@ async function seedHouseholds(t: TestConvex<typeof schema>) {
   });
 }
 
-async function readPosition(
-  t: TestConvex<typeof schema>,
-  householdId: Awaited<ReturnType<typeof seedHouseholds>>["householdId"],
-) {
-  return await t.run(async (ctx) => {
-    const household = await ctx.db.get(householdId);
-
-    if (!household) {
-      throw new Error("Expected household");
-    }
-
-    return (await getSavingsSnapshot(ctx, household, Date.now())).positionCents;
-  });
-}
-
-async function getRollup(
-  t: TestConvex<typeof schema>,
-  householdId: Awaited<ReturnType<typeof seedHouseholds>>["householdId"],
-  localDate: string,
-) {
-  return await t.run(async (ctx) => {
-    return await ctx.db
-      .query("dailyBudgetTotals")
-      .withIndex("by_household_and_local_date", (q) =>
-        q.eq("householdId", householdId).eq("localDate", localDate),
-      )
-      .unique();
-  });
-}
-
 test("creates exact cents in the authenticated household without accepting a household ID", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(march10);
+
   const t = convexTest(schema, modules);
   const seeded = await seedHouseholds(t);
   const asOwner = t.withIdentity({ tokenIdentifier: "test|owner" });
@@ -86,14 +58,26 @@ test("creates exact cents in the authenticated household without accepting a hou
     notes: "Morning",
     amountCents: 425n,
     localDate: "2026-03-10",
+    enteredBy: seeded.ownerId,
   });
+});
 
-  const rollup = await getRollup(t, seeded.householdId, "2026-03-10");
+test("rejects non-positive expense amounts", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(march10);
 
-  expect(rollup).toMatchObject({
-    totalSpentCents: 425n,
-    spentFromSavingsCents: 0n,
-  });
+  const t = convexTest(schema, modules);
+  await seedHouseholds(t);
+  const asOwner = t.withIdentity({ tokenIdentifier: "test|owner" });
+
+  await expect(
+    asOwner.mutation(api.expenses.createExpense, {
+      name: "Free",
+      notes: "",
+      amountCents: 0n,
+      localDate: "2026-03-10",
+    }),
+  ).rejects.toThrow("Expense amount must be greater than zero");
 });
 
 test("allows a later timestamp today but rejects creating an expense on a future local date", async () => {
@@ -157,7 +141,7 @@ test("rejects moving an existing expense to a future local date", async () => {
     }),
   ).rejects.toThrow("Expense date cannot be in the future");
 
-  expect(await t.run(async (ctx) => await ctx.db.get(expense._id))).toMatchObject({
+  expect(await t.run(async (ctx) => await ctx.db.get("expenses", expense._id))).toMatchObject({
     name: "Coffee",
     amountCents: 500n,
     localDate: "2026-03-10",
@@ -165,6 +149,9 @@ test("rejects moving an existing expense to a future local date", async () => {
 });
 
 test("rejects unauthenticated and cross-household expense writes", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(march10);
+
   const t = convexTest(schema, modules);
   const seeded = await seedHouseholds(t);
   const asOther = t.withIdentity({ tokenIdentifier: "test|other" });
@@ -202,11 +189,14 @@ test("rejects unauthenticated and cross-household expense writes", async () => {
     "Expense not found",
   );
 
-  const expense = await t.run(async (ctx) => await ctx.db.get(expenseId));
+  const expense = await t.run(async (ctx) => await ctx.db.get("expenses", expenseId));
   expect(expense).not.toBeNull();
 });
 
-test("maintains exact rollups when an expense changes days or is deleted", async () => {
+test("updates day and deletes expenses cleanly", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(march11);
+
   const t = convexTest(schema, modules);
   const seeded = await seedHouseholds(t);
   const asOwner = t.withIdentity({ tokenIdentifier: "test|owner" });
@@ -235,113 +225,20 @@ test("maintains exact rollups when an expense changes days or is deleted", async
     localDate: "2026-03-11",
   });
 
-  expect(await getRollup(t, seeded.householdId, "2026-03-10")).toMatchObject({
-    totalSpentCents: 0n,
-    spentFromSavingsCents: 0n,
-  });
-  expect(await getRollup(t, seeded.householdId, "2026-03-11")).toMatchObject({
-    totalSpentCents: 1_500n,
-    spentFromSavingsCents: 0n,
-  });
+  expect(await asOwner.query(api.expenses.listDailyExpenses, { asOfTimestamp: march10 })).toEqual(
+    [],
+  );
+  expect(await asOwner.query(api.expenses.listDailyExpenses, { asOfTimestamp: march11 })).toEqual([
+    expect.objectContaining({
+      _id: expense._id,
+      amountCents: 1_500n,
+      notes: "Updated",
+      localDate: "2026-03-11",
+    }),
+  ]);
 
   await asOwner.mutation(api.expenses.deleteExpense, { expenseId: expense._id });
-
-  expect(await getRollup(t, seeded.householdId, "2026-03-11")).toMatchObject({
-    totalSpentCents: 0n,
-    spentFromSavingsCents: 0n,
-  });
-});
-
-test("refuses generic edits and deletes for goal purchases", async () => {
-  const t = convexTest(schema, modules);
-  const seeded = await seedHouseholds(t);
-  const asOwner = t.withIdentity({ tokenIdentifier: "test|owner" });
-
-  const { expenseId } = await t.run(async (ctx) => {
-    const goalId = await ctx.db.insert("goals", {
-      householdId: seeded.householdId,
-      name: "Camera",
-      estimatedCostCents: 10_000n,
-      priority: "high",
-      notes: "",
-      status: "purchased",
-      createdBy: seeded.ownerId,
-      updatedBy: seeded.ownerId,
-      createdAt: 0,
-      updatedAt: 0,
-    });
-    const expenseId = await ctx.db.insert("expenses", {
-      name: "Camera",
-      notes: "",
-      amountCents: 10_000n,
-      householdId: seeded.householdId,
-      localDate: "2026-03-10",
-      goalId,
-      fromSavingsCents: 5_000n,
-    });
-
-    return { expenseId };
-  });
-
-  await expect(
-    asOwner.mutation(api.expenses.updateExpense, {
-      expenseId,
-      name: "Camera",
-      notes: "",
-      amountCents: 9_000n,
-      localDate: "2026-03-10",
-    }),
-  ).rejects.toThrow("Goal purchases must be managed from the Goals page");
-
-  await expect(asOwner.mutation(api.expenses.deleteExpense, { expenseId })).rejects.toThrow(
-    "Goal purchases must be managed from the Goals page",
-  );
-});
-
-test("editing an expense on a closed day moves the savings position", async () => {
-  vi.useFakeTimers();
-  vi.setSystemTime(march11);
-
-  const t = convexTest(schema, modules);
-  const seeded = await seedHouseholds(t);
-  const asOwner = t.withIdentity({ tokenIdentifier: "test|owner" });
-
-  const expenseId = await t.run(async (ctx) => {
-    // Every day from March 1 through March 10 is closed on March 11.
-    await ctx.db.patch(seeded.householdId, { savingsStartLocalDate: "2026-03-01" });
-    await ctx.db.insert("dailyBudgetTotals", {
-      householdId: seeded.householdId,
-      localDate: "2026-03-10",
-      totalSpentCents: 1_000n,
-      spentFromSavingsCents: 0n,
-      updatedAt: march11,
-    });
-
-    return await ctx.db.insert("expenses", {
-      householdId: seeded.householdId,
-      name: "Closed day purchase",
-      notes: "",
-      amountCents: 1_000n,
-      localDate: "2026-03-10",
-    });
-  });
-
-  const positionBefore = await readPosition(t, seeded.householdId);
-
-  await asOwner.mutation(api.expenses.updateExpense, {
-    expenseId,
-    name: "Closed day purchase",
-    notes: "Corrected",
-    amountCents: 1_300n,
-    localDate: "2026-03-10",
-  });
-
-  expect(await getRollup(t, seeded.householdId, "2026-03-10")).toMatchObject({
-    totalSpentCents: 1_300n,
-    spentFromSavingsCents: 0n,
-  });
-  // March 10 is closed: its budget impact rose 300, so savings drop 300.
-  expect(await readPosition(t, seeded.householdId)).toBe(positionBefore - 300n);
+  expect(await t.run(async (ctx) => await ctx.db.get("expenses", expense._id))).toBeNull();
 });
 
 test("editing an expense after a time-zone change keeps it on its original local day", async () => {
@@ -383,15 +280,11 @@ test("editing an expense after a time-zone change keeps it on its original local
   });
 
   expect(await asOwner.query(api.expenses.listDailyExpenses, { asOfTimestamp: march10 })).toEqual([
-    expect.objectContaining({ localDate: "2026-03-10", notes: "with tip" }),
+    expect.objectContaining({ localDate: "2026-03-10", notes: "with tip", amountCents: 2_500n }),
   ]);
   expect(await asOwner.query(api.expenses.listDailyExpenses, { asOfTimestamp: march11 })).toEqual(
     [],
   );
-  expect(await getRollup(t, seeded.householdId, "2026-03-10")).toMatchObject({
-    totalSpentCents: 2_500n,
-  });
-  expect(await getRollup(t, seeded.householdId, "2026-03-11")).toBeNull();
 
   await asOwner.mutation(api.expenses.updateExpense, {
     expenseId: expense._id,
@@ -401,127 +294,130 @@ test("editing an expense after a time-zone change keeps it on its original local
     localDate: "2026-03-11",
   });
 
-  expect(await getRollup(t, seeded.householdId, "2026-03-10")).toMatchObject({
-    totalSpentCents: 0n,
-  });
-  expect(await getRollup(t, seeded.householdId, "2026-03-11")).toMatchObject({
-    totalSpentCents: 2_500n,
-  });
+  expect(await asOwner.query(api.expenses.listDailyExpenses, { asOfTimestamp: march10 })).toEqual(
+    [],
+  );
+  expect(await asOwner.query(api.expenses.listDailyExpenses, { asOfTimestamp: march11 })).toEqual([
+    expect.objectContaining({ localDate: "2026-03-11", amountCents: 2_500n }),
+  ]);
 });
 
-test("lists monthly expenses by stored local date alongside income", async () => {
+test("lists expenses in a local-date range for the caller's household only", async () => {
   const t = convexTest(schema, modules);
   const { householdId, otherHouseholdId } = await seedHouseholds(t);
-  const date = Date.UTC(2026, 3, 1, 0);
   await t.run(async (ctx) => {
     await ctx.db.patch("households", householdId, { timeZone: "UTC" });
     const fields = { householdId, amountCents: 800n, notes: "" };
-    await ctx.db.insert("expenses", { ...fields, name: "Stored March", localDate: "2026-03-31" });
+    await ctx.db.insert("expenses", { ...fields, name: "March", localDate: "2026-03-31" });
     await ctx.db.insert("expenses", { ...fields, name: "April", localDate: "2026-04-01" });
     await ctx.db.insert("expenses", {
       ...fields,
       householdId: otherHouseholdId,
-      name: "Another household",
+      name: "Other household",
       localDate: "2026-03-31",
-    });
-    await ctx.db.insert("income", {
-      householdId,
-      localDate: "2026-04-01",
-      amountCents: 800n,
-      notes: "",
-      source: "April gift",
     });
   });
 
   const owner = t.withIdentity({ tokenIdentifier: "test|owner" });
-  const march = await owner.query(api.expenses.listMonthlyTransactions, {
-    asOfTimestamp: date - 1,
+  const march = await owner.query(api.expenses.listMyExpenses, {
+    startLocalDate: "2026-03-01",
+    endExclusiveLocalDate: "2026-04-01",
   });
-  const april = await owner.query(api.expenses.listMonthlyTransactions, { asOfTimestamp: date });
-  expect(march.map(({ name, localDate }) => [name, localDate])).toEqual([
-    ["Stored March", "2026-03-31"],
-  ]);
-  expect(april.map(({ name, localDate }) => [name, localDate])).toEqual([
-    ["April", "2026-04-01"],
-    ["April gift", "2026-04-01"],
-  ]);
+  expect(march.map((entry) => [entry.name, entry.localDate])).toEqual([["March", "2026-03-31"]]);
 });
 
-test("edits before the first eligible savings day leave the position alone", async () => {
-  vi.useFakeTimers();
-  vi.setSystemTime(march11);
-
+test("sums spending per month across a year boundary with zero-filled gaps", async () => {
   const t = convexTest(schema, modules);
-  const seeded = await seedHouseholds(t);
-  const asOwner = t.withIdentity({ tokenIdentifier: "test|owner" });
-
-  const expenseId = await t.run(async (ctx) => {
-    await ctx.db.patch(seeded.householdId, { savingsStartLocalDate: "2026-03-05" });
-    await ctx.db.insert("dailyBudgetTotals", {
-      householdId: seeded.householdId,
-      localDate: "2026-03-03",
-      totalSpentCents: 1_000n,
-      spentFromSavingsCents: 0n,
-      updatedAt: 0,
+  const { householdId } = await seedHouseholds(t);
+  await t.run(async (ctx) => {
+    const fields = { householdId, notes: "" };
+    await ctx.db.insert("expenses", {
+      ...fields,
+      name: "Oct A",
+      amountCents: 500n,
+      localDate: "2025-10-01",
     });
-
-    return await ctx.db.insert("expenses", {
-      householdId: seeded.householdId,
-      name: "Before activation",
-      notes: "",
-      amountCents: 1_000n,
-      localDate: "2026-03-03",
+    await ctx.db.insert("expenses", {
+      ...fields,
+      name: "Oct B",
+      amountCents: 250n,
+      localDate: "2025-10-31",
     });
-  });
-
-  const positionBefore = await readPosition(t, seeded.householdId);
-
-  await asOwner.mutation(api.expenses.updateExpense, {
-    expenseId,
-    name: "Before activation",
-    notes: "",
-    amountCents: 1_300n,
-    localDate: "2026-03-03",
-  });
-
-  expect(await getRollup(t, seeded.householdId, "2026-03-03")).toMatchObject({
-    totalSpentCents: 1_300n,
-  });
-  expect(await readPosition(t, seeded.householdId)).toBe(positionBefore);
-});
-
-test("rejects an expense change that would push a daily rollup below zero", async () => {
-  vi.useFakeTimers();
-  vi.setSystemTime(march11);
-
-  const t = convexTest(schema, modules);
-  const seeded = await seedHouseholds(t);
-  const asOwner = t.withIdentity({ tokenIdentifier: "test|owner" });
-
-  const expenseId = await t.run(async (ctx) => {
-    // Inconsistent on purpose: the rollup holds less than the expense on that day.
-    await ctx.db.insert("dailyBudgetTotals", {
-      householdId: seeded.householdId,
-      localDate: "2026-03-10",
-      totalSpentCents: 500n,
-      spentFromSavingsCents: 0n,
-      updatedAt: 0,
+    await ctx.db.insert("expenses", {
+      ...fields,
+      name: "Dec",
+      amountCents: 1_200n,
+      localDate: "2025-12-31",
     });
-
-    return await ctx.db.insert("expenses", {
-      householdId: seeded.householdId,
-      name: "Too big",
-      notes: "",
-      amountCents: 1_000n,
-      localDate: "2026-03-10",
+    await ctx.db.insert("expenses", {
+      ...fields,
+      name: "Jan",
+      amountCents: 300n,
+      localDate: "2026-01-15",
+    });
+    await ctx.db.insert("expenses", {
+      ...fields,
+      name: "Feb",
+      amountCents: 999n,
+      localDate: "2026-02-01",
     });
   });
 
-  await expect(asOwner.mutation(api.expenses.deleteExpense, { expenseId })).rejects.toThrow(
-    "Daily budget totals cannot go below zero",
+  const owner = t.withIdentity({ tokenIdentifier: "test|owner" });
+  expect(await owner.query(api.expenses.spendingByMonth, { end: "2026-01-01", months: 4 })).toEqual(
+    [
+      { start: "2025-10-01", spentCents: 750n },
+      { start: "2025-11-01", spentCents: 0n },
+      { start: "2025-12-01", spentCents: 1_200n },
+      { start: "2026-01-01", spentCents: 300n },
+    ],
   );
+});
 
-  expect(await getRollup(t, seeded.householdId, "2026-03-10")).toMatchObject({
-    totalSpentCents: 500n,
+test("spendingByMonth excludes removed expenses and other households", async () => {
+  const t = convexTest(schema, modules);
+  const { householdId, otherHouseholdId } = await seedHouseholds(t);
+  await t.run(async (ctx) => {
+    const fields = { notes: "", amountCents: 400n, localDate: "2025-12-10" };
+    await ctx.db.insert("expenses", {
+      ...fields,
+      householdId,
+      name: "Kept",
+      amountCents: 1_200n,
+      localDate: "2025-12-31",
+    });
+    await ctx.db.insert("expenses", {
+      ...fields,
+      householdId,
+      name: "Removed",
+      removedAt: Date.UTC(2026, 0, 2),
+    });
+    await ctx.db.insert("expenses", {
+      ...fields,
+      householdId: otherHouseholdId,
+      name: "Other household",
+      amountCents: 5_000n,
+    });
   });
+
+  const owner = t.withIdentity({ tokenIdentifier: "test|owner" });
+  expect(await owner.query(api.expenses.spendingByMonth, { end: "2025-12-01", months: 1 })).toEqual(
+    [{ start: "2025-12-01", spentCents: 1_200n }],
+  );
+});
+
+test("spendingByMonth rejects an end that is not a month start or months outside 1 to 12", async () => {
+  const t = convexTest(schema, modules);
+  await seedHouseholds(t);
+  const owner = t.withIdentity({ tokenIdentifier: "test|owner" });
+
+  await expect(
+    owner.query(api.expenses.spendingByMonth, { end: "2026-01-15", months: 1 }),
+  ).rejects.toThrow("Expected month start");
+
+  for (const months of [0, 13, 1.5]) {
+    await expect(
+      owner.query(api.expenses.spendingByMonth, { end: "2026-01-01", months }),
+    ).rejects.toThrow("Months must be between 1 and 12");
+  }
 });

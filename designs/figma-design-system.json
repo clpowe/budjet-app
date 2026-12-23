@@ -1,0 +1,175 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "name": "Daily Funds — Budget App Design System",
+  "figma": {
+    "fileKey": "Tjp62BteCq7Xah1772ZnIR",
+    "fileUrl": "https://www.figma.com/design/Tjp62BteCq7Xah1772ZnIR/Daily-Funds-%E2%80%94-Budget-App-Design-System",
+    "pages": {
+      "coverAndFoundations": {
+        "nodeId": "0:1",
+        "name": "Cover & Foundations",
+        "url": "https://www.figma.com/design/Tjp62BteCq7Xah1772ZnIR/Daily-Funds-%E2%80%94-Budget-App-Design-System?node-id=0-1"
+      },
+      "coreUiComponents": {
+        "nodeId": "4:2",
+        "name": "Core UI Components",
+        "url": "https://www.figma.com/design/Tjp62BteCq7Xah1772ZnIR/Daily-Funds-%E2%80%94-Budget-App-Design-System?node-id=4-2"
+      },
+      "budgetAppComponents": {
+        "nodeId": "4:3",
+        "name": "Budget App Components",
+        "url": "https://www.figma.com/design/Tjp62BteCq7Xah1772ZnIR/Daily-Funds-%E2%80%94-Budget-App-Design-System?node-id=4-3"
+      }
+    },
+    "collections": {
+      "Primitives": "VariableCollectionId:2:2",
+      "Color": "VariableCollectionId:2:35",
+      "Color (Dark)": "VariableCollectionId:2:36",
+      "Spacing & Radius": "VariableCollectionId:2:95",
+      "Typography": "VariableCollectionId:2:121"
+    }
+  },
+  "tokens": {
+    "source": "app/assets/css/main.css",
+    "scopedSources": ["app/components/monthly-overview.vue", "app/pages/bills.vue"],
+    "cssVariables": {
+      "color/bg/paper": "var(--paper)",
+      "color/bg/surface": "var(--surface)",
+      "color/bg/action": "var(--action-fill)",
+      "color/text/primary": "var(--ink)",
+      "color/text/muted": "var(--muted)",
+      "color/text/accent": "var(--accent)",
+      "color/text/danger": "var(--danger)",
+      "color/text/positive": "var(--positive)",
+      "color/border/line": "var(--line)"
+    }
+  },
+  "components": [
+    {
+      "figmaName": "Icon/Today",
+      "nodeId": "5:10",
+      "url": "https://www.figma.com/design/Tjp62BteCq7Xah1772ZnIR/Daily-Funds-%E2%80%94-Budget-App-Design-System?node-id=5-10",
+      "source": "app/layouts/default.vue",
+      "selector": "nav a[href='/home'] svg"
+    },
+    {
+      "figmaName": "Icon/History",
+      "nodeId": "5:16",
+      "url": "https://www.figma.com/design/Tjp62BteCq7Xah1772ZnIR/Daily-Funds-%E2%80%94-Budget-App-Design-System?node-id=5-16",
+      "source": "app/layouts/default.vue",
+      "selector": "nav a[href='/history'] svg"
+    },
+    {
+      "figmaName": "Icon/Bills",
+      "nodeId": "5:21",
+      "url": "https://www.figma.com/design/Tjp62BteCq7Xah1772ZnIR/Daily-Funds-%E2%80%94-Budget-App-Design-System?node-id=5-21",
+      "source": "app/layouts/default.vue",
+      "selector": "nav a[href='/bills'] svg"
+    },
+    {
+      "figmaName": "Icon/Settings",
+      "nodeId": "5:28",
+      "url": "https://www.figma.com/design/Tjp62BteCq7Xah1772ZnIR/Daily-Funds-%E2%80%94-Budget-App-Design-System?node-id=5-28",
+      "source": "app/layouts/default.vue",
+      "selector": "nav a[href='/household'] svg"
+    },
+    {
+      "figmaName": "Avatar",
+      "nodeId": "5:58",
+      "url": "https://www.figma.com/design/Tjp62BteCq7Xah1772ZnIR/Daily-Funds-%E2%80%94-Budget-App-Design-System?node-id=5-58",
+      "source": "app/components/daily-ledger.vue",
+      "selector": ".people span"
+    },
+    {
+      "figmaName": "Household Stack",
+      "nodeId": "5:59",
+      "url": "https://www.figma.com/design/Tjp62BteCq7Xah1772ZnIR/Daily-Funds-%E2%80%94-Budget-App-Design-System?node-id=5-59",
+      "source": "app/components/daily-ledger.vue",
+      "selector": ".people"
+    },
+    {
+      "figmaName": "Status Badge",
+      "nodeId": "5:76",
+      "url": "https://www.figma.com/design/Tjp62BteCq7Xah1772ZnIR/Daily-Funds-%E2%80%94-Budget-App-Design-System?node-id=5-76",
+      "source": "app/components/monthly-overview.vue",
+      "selector": ".monthly .status"
+    },
+    {
+      "figmaName": "Banner",
+      "nodeId": "5:94",
+      "url": "https://www.figma.com/design/Tjp62BteCq7Xah1772ZnIR/Daily-Funds-%E2%80%94-Budget-App-Design-System?node-id=5-94",
+      "source": "app/assets/css/main.css",
+      "selector": ".offline, .warning, .saved, .removed"
+    },
+    {
+      "figmaName": "Button",
+      "nodeId": "6:56",
+      "url": "https://www.figma.com/design/Tjp62BteCq7Xah1772ZnIR/Daily-Funds-%E2%80%94-Budget-App-Design-System?node-id=6-56",
+      "source": "app/assets/css/main.css",
+      "selector": "button, .primary, .primary.add, button.over"
+    },
+    {
+      "figmaName": "Input",
+      "nodeId": "6:98",
+      "url": "https://www.figma.com/design/Tjp62BteCq7Xah1772ZnIR/Daily-Funds-%E2%80%94-Budget-App-Design-System?node-id=6-98",
+      "source": "app/assets/css/main.css",
+      "selector": "input, select, .password-field, input.amount"
+    },
+    {
+      "figmaName": "Checkbox",
+      "nodeId": "6:122",
+      "url": "https://www.figma.com/design/Tjp62BteCq7Xah1772ZnIR/Daily-Funds-%E2%80%94-Budget-App-Design-System?node-id=6-122",
+      "source": "app/components/bill-editor.vue",
+      "selector": ".check input[type='checkbox']"
+    },
+    {
+      "figmaName": "Segmented Switcher",
+      "nodeId": "6:155",
+      "url": "https://www.figma.com/design/Tjp62BteCq7Xah1772ZnIR/Daily-Funds-%E2%80%94-Budget-App-Design-System?node-id=6-155",
+      "source": "app/assets/css/main.css",
+      "selector": ".switcher"
+    },
+    {
+      "figmaName": "Bottom Nav Bar",
+      "nodeId": "9:86",
+      "url": "https://www.figma.com/design/Tjp62BteCq7Xah1772ZnIR/Daily-Funds-%E2%80%94-Budget-App-Design-System?node-id=9-86",
+      "source": "app/layouts/default.vue",
+      "selector": "nav[aria-label='Main']"
+    },
+    {
+      "figmaName": "Daily Budget Summary Card",
+      "nodeId": "9:212",
+      "url": "https://www.figma.com/design/Tjp62BteCq7Xah1772ZnIR/Daily-Funds-%E2%80%94-Budget-App-Design-System?node-id=9-212",
+      "source": "app/components/daily-ledger.vue",
+      "selector": "section.panel.summary"
+    },
+    {
+      "figmaName": "Monthly Pace Overview Card",
+      "nodeId": "9:303",
+      "url": "https://www.figma.com/design/Tjp62BteCq7Xah1772ZnIR/Daily-Funds-%E2%80%94-Budget-App-Design-System?node-id=9-303",
+      "source": "app/components/monthly-overview.vue",
+      "selector": "section.panel.monthly"
+    },
+    {
+      "figmaName": "Transaction Row",
+      "nodeId": "12:94",
+      "url": "https://www.figma.com/design/Tjp62BteCq7Xah1772ZnIR/Daily-Funds-%E2%80%94-Budget-App-Design-System?node-id=12-94",
+      "source": "app/pages/bills.vue",
+      "selector": ".rows button, .entry, .deposit, .details.posted"
+    },
+    {
+      "figmaName": "Month Calendar",
+      "nodeId": "12:101",
+      "url": "https://www.figma.com/design/Tjp62BteCq7Xah1772ZnIR/Daily-Funds-%E2%80%94-Budget-App-Design-System?node-id=12-101",
+      "source": "app/components/daily-ledger.vue",
+      "selector": "section.panel.calendar"
+    },
+    {
+      "figmaName": "Bottom Sheet Dialog",
+      "nodeId": "12:230",
+      "url": "https://www.figma.com/design/Tjp62BteCq7Xah1772ZnIR/Daily-Funds-%E2%80%94-Budget-App-Design-System?node-id=12-230",
+      "source": "app/components/daily-ledger.vue",
+      "selector": "dialog"
+    }
+  ]
+}

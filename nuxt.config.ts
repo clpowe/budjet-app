@@ -15,7 +15,24 @@ type NuxtConfigWithEnvironments = NuxtConfig & {
 export default {
   compatibilityDate: "2025-07-15",
   ssr: false,
-  devtools: { enabled: true },
+  devtools: { enabled: false },
+  app: {
+    head: {
+      htmlAttrs: { lang: "en" },
+      viewport: "width=device-width, initial-scale=1, viewport-fit=cover",
+      link: [
+        { rel: "manifest", href: "/manifest.webmanifest" },
+        { rel: "apple-touch-icon", href: "/funds-192.png" },
+        { rel: "icon", href: "/funds-192.png" },
+      ],
+      script: [
+        {
+          innerHTML:
+            "(function(){try{var t=localStorage.getItem('tmt-theme');if(t==='light'||t==='dark'){document.documentElement.dataset.modeTheme=t;}}catch(e){}})();",
+        },
+      ],
+    },
+  },
   experimental: {
     viteEnvironmentApi: true,
   },
@@ -26,6 +43,22 @@ export default {
   },
 
   css: ["~/assets/css/main.css"],
+
+  vite: {
+    optimizeDeps: {
+      include: [
+        "@tanstack/charts",
+        "@tanstack/charts/d3/shape",
+        "@tanstack/charts/focus",
+        "@tanstack/charts/mark/decorative",
+        "@tanstack/charts/scales/band",
+        "@tanstack/charts/scales/linear",
+        "@tanstack/charts/tooltip",
+        "@tanstack/charts/vue",
+        "vue-draggable-plus",
+      ],
+    },
+  },
 
   runtimeConfig: {
     convexDeployment: "",
