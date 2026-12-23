@@ -9,6 +9,7 @@
  */
 
 import type * as auth from "../auth.js";
+import type * as billMigration from "../billMigration.js";
 import type * as bills from "../bills.js";
 import type * as expenses from "../expenses.js";
 import type * as goals from "../goals.js";
@@ -16,10 +17,13 @@ import type * as households from "../households.js";
 import type * as http from "../http.js";
 import type * as lib_active_goal_queue from "../lib/active_goal_queue.js";
 import type * as lib_auth_origin from "../lib/auth_origin.js";
+import type * as lib_billSeries from "../lib/billSeries.js";
+import type * as lib_billWrite from "../lib/billWrite.js";
 import type * as lib_bill_fields from "../lib/bill_fields.js";
 import type * as lib_helpers from "../lib/helpers.js";
 import type * as lib_household_access from "../lib/household_access.js";
 import type * as lib_local_date_validation from "../lib/local_date_validation.js";
+import type * as lib_migrationTables from "../lib/migrationTables.js";
 import type * as savings from "../savings.js";
 import type * as test_utils_seed from "../test_utils/seed.js";
 import type * as users from "../users.js";
@@ -32,6 +36,7 @@ import type {
 
 declare const fullApi: ApiFromModules<{
   auth: typeof auth;
+  billMigration: typeof billMigration;
   bills: typeof bills;
   expenses: typeof expenses;
   goals: typeof goals;
@@ -39,10 +44,13 @@ declare const fullApi: ApiFromModules<{
   http: typeof http;
   "lib/active_goal_queue": typeof lib_active_goal_queue;
   "lib/auth_origin": typeof lib_auth_origin;
+  "lib/billSeries": typeof lib_billSeries;
+  "lib/billWrite": typeof lib_billWrite;
   "lib/bill_fields": typeof lib_bill_fields;
   "lib/helpers": typeof lib_helpers;
   "lib/household_access": typeof lib_household_access;
   "lib/local_date_validation": typeof lib_local_date_validation;
+  "lib/migrationTables": typeof lib_migrationTables;
   savings: typeof savings;
   "test_utils/seed": typeof test_utils_seed;
   users: typeof users;

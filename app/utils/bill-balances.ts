@@ -1,14 +1,21 @@
 import type { outlook } from "../../shared/utils/bills";
 import { addLocalDays, getNextMonthStart } from "../../shared/utils/local-date";
 
-export function dailyBillBalances(
-  { opening, timeline }: Pick<ReturnType<typeof outlook>, "opening" | "timeline">,
-  firstDay: string,
-) {
+/** A legacy timeline row, or an already dated balance from the reviewed forecast. */
+export type BalanceTimeline = {
+  opening: bigint;
+  timeline: ReturnType<typeof outlook>["timeline"] | readonly { date: string; running: bigint }[];
+};
+
+export function dailyBillBalances({ opening, timeline }: BalanceTimeline, firstDay: string) {
   const end = getNextMonthStart(firstDay);
   const closes = new Map<string, bigint>();
-  for (const row of timeline) {
-    const date = row.kind === "bill" ? row.event.date : row.deposit.date;
+  for (const row of timeline as readonly (
+    | ReturnType<typeof outlook>["timeline"][number]
+    | { date: string; running: bigint }
+  )[]) {
+    // Reviewed forecast rows are dated directly. Legacy rows carry it on their subject.
+    const date = "date" in row ? row.date : row.kind === "bill" ? row.event.date : row.deposit.date;
     // Outstanding bills due before today still affect today's projected close.
     closes.set(date < firstDay ? firstDay : date, row.running);
   }

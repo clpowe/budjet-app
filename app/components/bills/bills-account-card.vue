@@ -12,6 +12,8 @@ import UiBlueprintFrame from "../ui/blueprint-frame.vue";
 import UiStatusBadge from "../ui/status-badge.vue";
 
 const props = defineProps<{
+  /** Writes are refused, so the payday actions are too. */
+  readOnly?: boolean;
   account: BillsAccount;
   forecast: BillsForecast;
   today: string;
@@ -51,6 +53,9 @@ const heroBadge = computed<{
   tone: "on-track" | "watch" | "over" | "payday" | "neutral";
   label: string;
 }>(() => {
+  // Unreviewed legacy entries make any verdict unreliable.
+  if (props.account.rollout === "review" || props.account.rollout === "migrating")
+    return { tone: "neutral", label: "ESTIMATE INCOMPLETE" };
   if (props.past) return { tone: "neutral", label: "PAST MONTH" };
   if (rulerTone.value === "danger") return { tone: "over", label: "PROJECTED SHORTFALL" };
   if (rulerTone.value === "warning") return { tone: "watch", label: "LOW BALANCE" };
@@ -156,6 +161,7 @@ const heroBadge = computed<{
                 class="btn bills__inline-btn"
                 data-variant="secondary"
                 data-size="compact"
+                :disabled="readOnly"
                 @click="emit('movePayday', nextDeposit)"
               >
                 Change date
@@ -190,6 +196,7 @@ const heroBadge = computed<{
               class="btn"
               data-variant="primary"
               data-size="large"
+              :disabled="readOnly"
               @click="emit('confirmPayday', nextDeposit)"
             >
               Confirm deposit

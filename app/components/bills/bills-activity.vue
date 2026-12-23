@@ -20,6 +20,9 @@ const props = defineProps<{
   limit: number;
   /** Owned by the page, so the lock and error survive switching tabs. */
   guard: ReturnType<typeof useGuardedAction<Id<"billPending">>>;
+  /** Set on a reviewed household, whose writes must name the account version. */
+  accountVersion?: number;
+  readOnly?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -29,6 +32,7 @@ const emit = defineEmits<{
 
 const client = useConvexClient();
 const connected = useConnected();
+const protect = useBillWrites();
 const { pending: settling, error: pendingError, run: runSettlement } = props.guard;
 
 const releasing = ref<Id<"billPending"> | null>(null);
@@ -86,11 +90,13 @@ function confirmPosting(id: Id<"billPending">, event: Event) {
 }
 
 async function settle(id: Id<"billPending">, date: string | null) {
-  if (settling.value || !connected.value) return;
+  if (settling.value || !connected.value || props.readOnly) return;
+  const args = { id, postedOn: date };
+  const protection = protect(props.accountVersion, "settle", args);
   const ok = await runSettlement(
     id,
     async () => {
-      await client.mutation(api.bills.settlePending, { id, postedOn: date });
+      await client.mutation(api.bills.settlePending, { ...args, ...protection });
     },
     "Couldn’t update this entry. Check the posting date and try again.",
   );
@@ -158,7 +164,7 @@ async function settle(id: Id<"billPending">, date: string | null) {
                   type="button"
                   class="btn"
                   data-variant="danger"
-                  :disabled="!!settling || !connected"
+                  :disabled="!!settling || !connected || readOnly"
                   @click="settle(item.id, null)"
                 >
                   Release entry
@@ -171,12 +177,16 @@ async function settle(id: Id<"billPending">, date: string | null) {
                 type="button"
                 class="btn"
                 data-variant="secondary"
-                :disabled="!!settling || !connected"
+                :disabled="!!settling || !connected || readOnly"
                 @click="requestRelease(item.id)"
               >
                 Release
               </button>
-              <button class="btn" data-variant="primary" :disabled="!!settling || !connected">
+              <button
+                class="btn"
+                data-variant="primary"
+                :disabled="!!settling || !connected || readOnly"
+              >
                 Mark posted
               </button>
             </div>
@@ -187,65 +197,70 @@ async function settle(id: Id<"billPending">, date: string | null) {
       </section>
     </section>
 
-    <section class="bills__section c-stack">
-      <div class="bills__section-head c-split">
-        <h2 class="list-title">Posted</h2>
-        <span class="u-overline u-muted u-tabular">
-          {{ transactions.length }}
-          {{ transactions.length === 1 ? "entry" : "entries" }}
-        </span>
-      </div>
-
-      <section class="entries c-stack activity-list">
-        <p v-if="!transactions.length" class="empty">
-          {{
-            hasEarlier
-              ? limit < 1000
-                ? "Loading activity…"
-                : "Older activity unavailable."
-              : "No posted entries this month."
-          }}
-        </p>
-
-        <button
-          v-for="item in transactions"
-          :key="item._id"
-          type="button"
-          class="details posted"
-          aria-haspopup="dialog"
-          @click="emit('editPosted', item)"
-        >
-          <span class="entry-label">
-            <strong class="entry-title">{{ item.name }}</strong>
-            <small class="u-mono">
-              {{ dateLabel(item.date, today) }}{{ item.included ? " · In opening balance" : "" }}
-            </small>
-            <small v-if="item.notes">{{ item.notes }}</small>
+    <slot name="posted">
+      <section class="bills__section c-stack">
+        <div class="bills__section-head c-split">
+          <h2 class="list-title">Posted</h2>
+          <span class="u-overline u-muted u-tabular">
+            {{ transactions.length }}
+            {{ transactions.length === 1 ? "entry" : "entries" }}
           </span>
-          <span class="entry-values">
-            <strong class="entry-amount u-tabular" :class="{ positive: item.amount > 0n }">
-              {{ item.included ? formatCents(-item.amount) : money(item.amount) }}
-            </strong>
-            <small v-if="!item.included" class="u-tabular">
-              After
-              <span :class="{ negative: item.balance < 0n }">{{ formatCents(item.balance) }}</span>
-            </small>
-          </span>
-          <span class="edit-label u-overline">Edit</span>
-          <BillsDateGutter as="span" :date="item.date" tone="posted" />
-        </button>
+        </div>
 
-        <button
-          v-if="hasEarlier && limit < 1000 && transactions.length"
-          type="button"
-          class="btn show-earlier"
-          data-variant="secondary"
-          @click="emit('loadEarlier')"
-        >
-          Show earlier activity
-        </button>
+        <section class="entries c-stack activity-list">
+          <p v-if="!transactions.length" class="empty">
+            {{
+              hasEarlier
+                ? limit < 1000
+                  ? "Loading activity…"
+                  : "Older activity unavailable."
+                : "No posted entries this month."
+            }}
+          </p>
+
+          <button
+            v-for="item in transactions"
+            :key="item._id"
+            type="button"
+            class="details posted"
+            aria-haspopup="dialog"
+            :disabled="readOnly"
+            @click="emit('editPosted', item)"
+          >
+            <span class="entry-label">
+              <strong class="entry-title">{{ item.name }}</strong>
+              <small class="u-mono">
+                {{ dateLabel(item.date, today) }}{{ item.included ? " · In opening balance" : "" }}
+              </small>
+              <small v-if="item.notes">{{ item.notes }}</small>
+            </span>
+            <span class="entry-values">
+              <strong class="entry-amount u-tabular" :class="{ positive: item.amount > 0n }">
+                {{ item.included ? formatCents(-item.amount) : money(item.amount) }}
+              </strong>
+              <small v-if="!item.included" class="u-tabular">
+                After
+                <span :class="{ negative: item.balance < 0n }">{{
+                  formatCents(item.balance)
+                }}</span>
+              </small>
+            </span>
+            <span class="edit-label u-overline">Edit</span>
+            <BillsDateGutter as="span" :date="item.date" tone="posted" />
+          </button>
+
+          <button
+            v-if="hasEarlier && limit < 1000 && transactions.length"
+            type="button"
+            class="btn show-earlier"
+            data-variant="secondary"
+            @click="emit('loadEarlier')"
+          >
+            Show earlier activity
+          </button>
+        </section>
       </section>
-    </section>
+    </slot>
   </div>
 </template>
 

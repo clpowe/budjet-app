@@ -7,6 +7,7 @@ import {
 } from "./paydays";
 import { Temporal } from "./temporal";
 import { getNextMonthStart } from "./local-date";
+import { runTimeline } from "./bill-timeline";
 
 export const frequencies = [
   "Never",
@@ -51,12 +52,19 @@ export function nextBill(row: Schedule): Schedule | null {
   return { ...row, date: row.date ? next.toString() : "", month: next.toString().slice(0, 7) };
 }
 
-export function outlook<T extends Schedule>(
+/** Reimbursements only become available when posted. */
+export const isReimbursement = (plan: BillPlan) =>
+  plan.amount > 0n && (plan.reimbursement ?? /reimburs/i.test(plan.name));
+
+export function outlook<T extends Schedule, C = never>(
   plans: T[],
   balance: bigint,
   today: string,
   start: string,
   funding?: Funding,
+  // Opt-in: runs another forecast over the same inputs. It never changes the fields below.
+  // Injected rather than imported, since the new forecast's modules import this file.
+  compare?: (plans: T[], balance: bigint, today: string, funding?: Funding) => C,
 ) {
   const end = getNextMonthStart(start);
   const current = today.slice(0, 7) + "-01";
@@ -91,9 +99,7 @@ export function outlook<T extends Schedule>(
         date = byKey.get(key)?.date ?? paydayDate(key, funding.preferences);
       }
       if (date < current && date < start) continue;
-      // Reimbursements only become available when posted.
-      const amount =
-        item.amount > 0n && (item.reimbursement ?? /reimburs/i.test(item.name)) ? 0n : item.amount;
+      const amount = isReimbursement(item) ? 0n : item.amount;
       events.push({ plan, date, preview, amount });
     }
   }
@@ -132,32 +138,33 @@ export function outlook<T extends Schedule>(
   for (const deposit of upcoming) {
     if (deposit.date < start) opening += deposit.projectedAmount;
   }
-  let running = opening,
-    lowest = opening,
-    due = 0n;
-  const rows: (Event & { running: bigint })[] = [];
-  const timeline: (
-    | { kind: "bill"; event: Event; running: bigint }
-    | { kind: "deposit"; deposit: ProjectedPayday; running: bigint }
+  let due = 0n;
+  const steps: (
+    | { kind: "bill"; event: Event; amount: bigint }
+    | { kind: "deposit"; deposit: ProjectedPayday; amount: bigint }
   )[] = [];
   let index = 0;
   function addDeposits(through: string) {
     while (index < deposits.length && deposits[index]!.date <= through) {
       const deposit = deposits[index++]!;
-      running += deposit.projectedAmount;
-      timeline.push({ kind: "deposit", deposit, running });
+      steps.push({ kind: "deposit", deposit, amount: deposit.projectedAmount });
     }
   }
   for (const event of events) {
     if (event.date < start || event.date >= end) continue;
     addDeposits(event.date);
-    running += event.amount;
     if (event.amount < 0n) due -= event.amount;
-    if (running < lowest) lowest = running;
-    rows.push({ ...event, running });
-    timeline.push({ kind: "bill", event, running });
+    steps.push({ kind: "bill", event, amount: event.amount });
   }
   addDeposits(end);
+  const walk = runTimeline(opening, steps);
+  const rows: (Event & { running: bigint })[] = [];
+  const timeline = walk.rows.map((step) => {
+    if (step.kind === "deposit")
+      return { kind: step.kind, deposit: step.deposit, running: step.running };
+    rows.push({ ...step.event, running: step.running });
+    return { kind: step.kind, event: step.event, running: step.running };
+  });
   const obligations =
     due + unscheduled.reduce((sum, { plan }) => sum + (plan.amount < 0n ? -plan.amount : 0n), 0n);
   return {
@@ -170,14 +177,15 @@ export function outlook<T extends Schedule>(
     beforePayday,
     billsBeforePayday,
     opening,
-    projected: running,
-    lowest,
+    projected: walk.closing,
+    lowest: walk.lowest,
     due,
     shortfall,
     upcoming,
     awaiting,
     monthTotal,
     deposits,
+    comparison: compare?.(plans, balance, today, funding),
   };
 }
 
