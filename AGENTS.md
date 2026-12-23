@@ -46,3 +46,43 @@ Docs are local at `node_modules/vite-plus/docs` or online at https://viteplus.de
 - [ ] If setup, runtime, or package-manager behavior looks wrong, run `vp env doctor` and include its output when asking for help.
 
 <!--VITE PLUS END-->
+
+## Design System (Figma)
+
+The **Daily Funds** Figma Design System is linked to this repository via `designs/figma-design-system.json`:
+
+- **Figma File:** https://www.figma.com/design/Tjp62BteCq7Xah1772ZnIR/Daily-Funds-%E2%80%94-Budget-App-Design-System
+- **File Key:** `Tjp62BteCq7Xah1772ZnIR`
+- **Token Source of Truth:** `app/assets/css/main.css` (and scoped status/bills tokens in `app/components/monthly-overview.vue` and `app/pages/bills.vue`)
+- **Component & Node ID Map:** `designs/figma-design-system.json`
+
+When changing tokens or UI components in `app/`, consult `designs/figma-design-system.json` to keep the Figma file and codebase in sync via the Figma MCP server.
+
+<!-- gortex:communities:start -->
+
+## Community Skills
+
+| Area                                     | Description | Explore                                               |
+| ---------------------------------------- | ----------- | ----------------------------------------------------- |
+| Utils 3 Dirs                             | 133 symbols | `analyze(operation:"communities", id:"community-80")` |
+| Convex 4 Dirs                            | 123 symbols | `analyze(operation:"communities", id:"community-74")` |
+| Components Ui 8 Dirs                     | 105 symbols | `analyze(operation:"communities", id:"community-85")` |
+| 3 Dirs Accountfor                        | 68 symbols  | `analyze(operation:"communities", id:"community-54")` |
+| Convex 1 Dirs Requirehouseholddoc        | 51 symbols  | `analyze(operation:"communities", id:"community-67")` |
+| Components Plan 2 Dirs Plan Savings View | 48 symbols  | `analyze(operation:"communities", id:"community-25")` |
+| Utils 1 Dirs                             | 35 symbols  | `analyze(operation:"communities", id:"community-84")` |
+| 3 Dirs Getgoalguidance                   | 34 symbols  | `analyze(operation:"communities", id:"community-44")` |
+| Utils 2 Dirs                             | 33 symbols  | `analyze(operation:"communities", id:"community-82")` |
+| Composables 2 Dirs Usebudgetauth         | 30 symbols  | `analyze(operation:"communities", id:"community-19")` |
+| 1 Dirs Getauthorizedexpense              | 29 symbols  | `analyze(operation:"communities", id:"community-56")` |
+| 2 Dirs Readexpensesbylocaldate           | 27 symbols  | `analyze(operation:"communities", id:"community-71")` |
+| Convex Change Handler                    | 27 symbols  | `analyze(operation:"communities", id:"community-53")` |
+| Composables 2 Dirs Signout               | 27 symbols  | `analyze(operation:"communities", id:"community-20")` |
+| 3 Dirs Createhousehold Handler           | 26 symbols  | `analyze(operation:"communities", id:"community-70")` |
+| 1 Dirs List Handler                      | 25 symbols  | `analyze(operation:"communities", id:"community-59")` |
+| Convex 3 Dirs                            | 22 symbols  | `analyze(operation:"communities", id:"community-76")` |
+| Convex Getbyid Handler                   | 22 symbols  | `analyze(operation:"communities", id:"community-60")` |
+| Playwright 1 Dirs                        | 21 symbols  | `analyze(operation:"communities", id:"community-92")` |
+| Components Plan 2 Dirs Commitorder       | 21 symbols  | `analyze(operation:"communities", id:"community-9")`  |
+
+<!-- gortex:communities:end -->
