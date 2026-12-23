@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { defineChart, dot, lineY, text, type ChartPoint } from "@tanstack/charts";
-import { focusGroupX } from "@tanstack/charts/focus";
 import { decorative } from "@tanstack/charts/mark/decorative";
 import { scaleLinear } from "@tanstack/charts/scales/linear";
 import { tooltip } from "@tanstack/charts/tooltip";
@@ -8,13 +7,15 @@ import { Chart } from "@tanstack/charts/vue";
 import { computed } from "vue";
 import { addLocalDays, formatLocalDate } from "../../../shared/utils/local-date";
 import { formatCents, formatCompactMoney } from "../../../shared/utils/money-cents";
+import type { ActiveGoal, SavingsEntry } from "../../composables/use-plan";
 import {
-  formatRankTag,
-  timestampToLocalDate,
-  type ActiveGoal,
-  type SavingsEntry,
-} from "../../composables/use-plan";
-import { axisLabels, chartTheme, formatAxisDollars, toDollars } from "../../utils/chart-options";
+  axisLabels,
+  chartBase,
+  chartMargin,
+  dollarYAxis,
+  toDollars,
+} from "../../utils/chart-options";
+import { formatRankTag, timestampToLocalDate } from "../../utils/plan-format";
 import { projectGoals, savingsPace } from "../../utils/goal-projection";
 import UiChartCard from "../ui/chart-card.vue";
 
@@ -160,17 +161,10 @@ const definition = computed(() => {
       y: {
         scale: scaleLinear().domain([0, last.dollars * 1.1]),
         grid: true,
-        axis: {
-          line: false,
-          ticks: { count: 4, size: 0, padding: 6, format: formatAxisDollars },
-          tickLabels: axisLabels,
-        },
+        axis: dollarYAxis({ count: 4 }),
       },
-      theme: chartTheme,
-      margin: { top: 14, right: 36, bottom: 28, left: 48 },
-      focus: focusGroupX,
-      keyboard: true,
-      maxFocusDistance: Number.POSITIVE_INFINITY,
+      ...chartBase,
+      margin: chartMargin({ top: 14, right: 36, left: 48 }),
     },
     {
       tooltip: {

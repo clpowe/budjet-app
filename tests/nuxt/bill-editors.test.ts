@@ -1,8 +1,9 @@
 import { mockNuxtImport } from "@nuxt/test-utils/runtime";
 import { flushPromises, mount } from "@vue/test-utils";
 import { beforeEach, expect, it, vi } from "vite-plus/test";
-import { BillEditor, BillsSetup, BudgetPreferences, PaydayEditor } from "#components";
+import { BillEditor, BillsSetup, BudgetPreferences, PaydayEditor, PostedEditor } from "#components";
 import { api } from "../../convex/_generated/api";
+import type { Doc, Id } from "../../convex/_generated/dataModel";
 import { defaultPaydays } from "../../shared/utils/paydays";
 
 const mutation = vi.hoisted(() => vi.fn());
@@ -130,4 +131,57 @@ it("keeps the last budget feedback visible until a retry succeeds", async () => 
   expect(status.text()).toBe("Daily budget saved.");
   expect(status.classes()).toContain("u-payday");
   page.unmount();
+});
+
+it("switches money direction in both bill and posted editors", async () => {
+  mutation.mockResolvedValue(undefined);
+  const billPage = mount(BillEditor, { props: { today, defaultDate: today, balance: 1200n } });
+  billPage.vm.open("save");
+  await billPage
+    .findAll("button")
+    .find((b) => b.text() === "Money in")!
+    .trigger("click");
+  await billPage.findAll("input")[0]!.setValue("Bonus");
+  await billPage.get(".bill-editor__amount").setValue("25.00");
+  await billPage.get("form").trigger("submit");
+  await flushPromises();
+
+  expect(mutation).toHaveBeenCalledWith(
+    api.bills.change,
+    expect.objectContaining({
+      action: expect.objectContaining({
+        type: "save",
+        plan: expect.objectContaining({ name: "Bonus", amount: 2500n }),
+      }),
+    }),
+  );
+  billPage.unmount();
+
+  const item: Doc<"billActivity"> = {
+    _id: "act_1" as Id<"billActivity">,
+    _creationTime: 1,
+    householdId: "hh_1" as Id<"households">,
+    name: "Refund",
+    notes: "",
+    amount: -1500n,
+    date: today,
+    revision: 2,
+    included: false,
+  };
+  const postedPage = mount(PostedEditor, { props: { today } });
+  postedPage.vm.open(item);
+  await flushPromises();
+  await postedPage
+    .findAll("button")
+    .find((b) => b.text() === "Money in")!
+    .trigger("click");
+  await postedPage.get("form").trigger("submit");
+  await flushPromises();
+
+  expect(mutation).toHaveBeenLastCalledWith(api.bills.revisePosted, {
+    id: item._id,
+    revision: 2,
+    changes: { name: "Refund", notes: "", date: today, amount: 1500n },
+  });
+  postedPage.unmount();
 });

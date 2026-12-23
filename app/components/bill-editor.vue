@@ -9,8 +9,8 @@ import {
   parseCurrencyInput,
   readAmount,
 } from "../utils/money-input";
+import MoneyDirectionSwitcher from "./money-direction-switcher.vue";
 import UiAppSheet from "./ui/app-sheet.vue";
-import UiSegmentedSwitcher from "./ui/segmented-switcher.vue";
 
 const props = defineProps<{ today: string; defaultDate: string; balance: bigint }>();
 const client = useConvexClient();
@@ -33,18 +33,6 @@ const incoming = ref(false),
 type Operation = "save" | "skip" | "cancel";
 const { pending, busy, error, run } = useGuardedAction<Operation>();
 const removing = ref(false);
-
-const directionOptions = [
-  { value: "out", label: "Money out" },
-  { value: "in", label: "Money in" },
-];
-
-const direction = computed({
-  get: () => (incoming.value ? "in" : "out"),
-  set: (value: string) => {
-    incoming.value = value === "in";
-  },
-});
 
 const eyebrow = computed(() =>
   mode.value === "correct"
@@ -205,11 +193,7 @@ async function submit(operation: Operation) {
 
       <template v-else>
         <template v-if="mode === 'save'">
-          <UiSegmentedSwitcher
-            v-model="direction"
-            :options="directionOptions"
-            aria-label="Entry type"
-          />
+          <MoneyDirectionSwitcher v-model:incoming="incoming" aria-label="Entry type" />
           <label class="c-field">
             <span>Name</span>
             <input v-model.trim="name" required maxlength="100" />

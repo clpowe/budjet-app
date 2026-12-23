@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, ref, shallowRef } from "vue";
 import { formatCents } from "../../../shared/utils/money-cents";
 import UiAppSheet from "../ui/app-sheet.vue";
 import UiBlueprintFrame from "../ui/blueprint-frame.vue";
@@ -14,20 +14,14 @@ import { formatAbsoluteCompactInput, parseDollarInput } from "../../utils/money-
 
 const props = withDefaults(
   defineProps<{
-    modelValue: boolean;
-    initialKind?: ManualSavingsKind;
-    entry?: SavingsEntry | null;
     availableSavingsCents?: bigint;
   }>(),
   {
-    initialKind: "deposit",
-    entry: null,
     availableSavingsCents: () => 0n,
   },
 );
 
 const emit = defineEmits<{
-  "update:modelValue": [value: boolean];
   saved: [];
   deleted: [];
 }>();
@@ -35,6 +29,8 @@ const emit = defineEmits<{
 const { todayLocalDate } = usePlanContext();
 const { addSavingsEntry, updateSavingsEntry, deleteSavingsEntry } = usePlanActions();
 
+const sheet = ref<InstanceType<typeof UiAppSheet>>();
+const entry = shallowRef<SavingsEntry | null>(null);
 const kind = ref<ManualSavingsKind>("deposit");
 const amountInput = ref("");
 const label = ref("");
@@ -43,7 +39,7 @@ const notes = ref("");
 const { busy: isSubmitting, error: errorMessage, run } = useGuardedAction();
 const confirmDelete = ref(false);
 
-const isEditing = computed(() => Boolean(props.entry && props.entry.kind !== "purchase"));
+const isEditing = computed(() => Boolean(entry.value));
 const sheetTitle = computed(() => {
   if (isEditing.value) return "Edit savings entry";
   return kind.value === "deposit" ? "Add money to savings" : "Withdraw from savings";
@@ -57,41 +53,36 @@ const kindOptions: { value: ManualSavingsKind; label: string }[] = [
   { value: "withdrawal", label: "Withdraw" },
 ];
 
-function resetForm() {
+function open(payload: { entry: SavingsEntry } | { kind: ManualSavingsKind }) {
   errorMessage.value = "";
   confirmDelete.value = false;
-  if (props.entry && props.entry.kind !== "purchase") {
-    kind.value = props.entry.kind;
-    amountInput.value = formatAbsoluteCompactInput(props.entry.amountCents);
-    label.value = props.entry.label;
-    localDate.value = props.entry.localDate;
-    notes.value = props.entry.notes;
+  const existing = "entry" in payload ? payload.entry : null;
+  if (existing && existing.kind !== "purchase") {
+    entry.value = existing;
+    kind.value = existing.kind;
+    amountInput.value = formatAbsoluteCompactInput(existing.amountCents);
+    label.value = existing.label;
+    localDate.value = existing.localDate;
+    notes.value = existing.notes;
   } else {
-    kind.value = props.initialKind;
+    entry.value = null;
+    kind.value = "kind" in payload ? payload.kind : "deposit";
     amountInput.value = "";
     label.value = "";
     localDate.value = todayLocalDate.value;
     notes.value = "";
   }
+  sheet.value?.open();
 }
 
-watch(
-  () => [props.modelValue, props.entry, props.initialKind] as const,
-  ([isOpen]) => {
-    if (isOpen) {
-      resetForm();
-    }
-  },
-  { immediate: true },
-);
+defineExpose({ open });
 
 const parsedAmountCents = computed(() => parseDollarInput(amountInput.value));
 
 const previewBalance = computed(() => {
-  const baseline =
-    isEditing.value && props.entry
-      ? props.availableSavingsCents - props.entry.amountCents
-      : props.availableSavingsCents;
+  const baseline = entry.value
+    ? props.availableSavingsCents - entry.value.amountCents
+    : props.availableSavingsCents;
   const amount = parsedAmountCents.value ?? 0n;
   const delta = kind.value === "deposit" ? amount : -amount;
   const rawNext = baseline + delta;
@@ -125,57 +116,52 @@ async function onSubmit() {
     return;
   }
 
+  const existing = entry.value;
   await run(true, async () => {
-    const result =
-      isEditing.value && props.entry
-        ? await updateSavingsEntry({
-            entryId: props.entry._id,
-            kind: kind.value,
-            label: trimmedLabel,
-            notes: notes.value.trim(),
-            amountCents,
-            localDate: localDate.value,
-          })
-        : await addSavingsEntry({
-            kind: kind.value,
-            label: trimmedLabel,
-            notes: notes.value.trim(),
-            amountCents,
-            localDate: localDate.value,
-          });
+    const result = existing
+      ? await updateSavingsEntry({
+          entryId: existing._id,
+          kind: kind.value,
+          label: trimmedLabel,
+          notes: notes.value.trim(),
+          amountCents,
+          localDate: localDate.value,
+        })
+      : await addSavingsEntry({
+          kind: kind.value,
+          label: trimmedLabel,
+          notes: notes.value.trim(),
+          amountCents,
+          localDate: localDate.value,
+        });
 
     if (!result.success) return result;
 
     emit("saved");
-    emit("update:modelValue", false);
+    sheet.value?.close();
   });
 }
 
 async function onDelete() {
-  const entry = props.entry;
-  if (!entry || isSubmitting.value) return;
+  const existing = entry.value;
+  if (!existing || isSubmitting.value) return;
   if (!confirmDelete.value) {
     confirmDelete.value = true;
     return;
   }
 
   await run(true, async () => {
-    const result = await deleteSavingsEntry({ entryId: entry._id });
+    const result = await deleteSavingsEntry({ entryId: existing._id });
     if (!result.success) return result;
 
     emit("deleted");
-    emit("update:modelValue", false);
+    sheet.value?.close();
   });
 }
 </script>
 
 <template>
-  <UiAppSheet
-    :model-value="modelValue"
-    :eyebrow="sheetEyebrow"
-    :title="sheetTitle"
-    @update:model-value="emit('update:modelValue', $event)"
-  >
+  <UiAppSheet ref="sheet" :eyebrow="sheetEyebrow" :title="sheetTitle">
     <form class="entry-sheet c-stack" @submit.prevent="onSubmit">
       <UiSegmentedSwitcher
         :model-value="kind"

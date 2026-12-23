@@ -57,7 +57,7 @@ mockNuxtImport("useHousehold", () => () => ({
       { since: "2026-12-12", cents: 10000n },
     ],
   }),
-  effectiveTimeZone: { value: "America/New_York" },
+  effectiveTimeZone: shallowRef("America/New_York"),
   members: ref(householdMembers.value),
 }));
 const entries = vi.hoisted(() => [
@@ -72,6 +72,7 @@ const entries = vi.hoisted(() => [
   { _id: "b", localDate: "2026-12-11", amountCents: 5500n, name: "Dinner", _creationTime: 0 },
 ]);
 const loading = vi.hoisted(() => ({ spendingMonth: false }));
+const month = vi.hoisted(() => ({ data: undefined as { value: unknown } | undefined }));
 mockNuxtImport("useConvexQuery", () => (query: FunctionReference<"query">) => {
   const results: Record<string, unknown> = {
     "expenses:spendingMonth": { start: "2026-12-01", removed: [], entries },
@@ -83,14 +84,33 @@ mockNuxtImport("useConvexQuery", () => (query: FunctionReference<"query">) => {
   };
   const name = getFunctionName(query);
   const pending = loading.spendingMonth && name === "expenses:spendingMonth";
-  return { data: shallowRef(pending ? undefined : results[name]), error: shallowRef(null) };
+  const data = shallowRef(pending ? undefined : results[name]);
+  if (name === "expenses:spendingMonth") month.data = data;
+  return { data, error: shallowRef(null) };
 });
+const todayProps = {
+  history: false,
+  title: "Today",
+  listTitle: "Today’s spending",
+  emptyText: "No expenses yet today.",
+  totalLabel: "Total today",
+};
+const historyProps = {
+  history: true,
+  title: "History",
+  listTitle: "Purchases",
+  emptyText: "No expenses on this day.",
+  totalLabel: "Total",
+};
 function render(history = false) {
-  return mount(Ledger, { props: { history }, global: { stubs: { NuxtLink: true } } });
+  return mount(Ledger, {
+    props: history ? historyProps : todayProps,
+    global: { stubs: { NuxtLink: true } },
+  });
 }
 it("shows today's balance and saves a manual amount without requiring a description", async () => {
   const page = mount(Ledger, {
-    props: { history: false },
+    props: todayProps,
     global: { stubs: { NuxtLink: { template: "<a><slot /></a>" } } },
   });
   expect(page.get(".balance").text()).toBe("$63.50");
@@ -139,7 +159,7 @@ it("keeps the months chart while the selected month is loading", () => {
 
 it("stays idle during the day and rolls over at household midnight", async () => {
   const page = mount(Ledger, {
-    props: { history: false },
+    props: todayProps,
     global: { stubs: { NuxtLink: { template: "<a><slot /></a>" } } },
   });
   await flushPromises();
@@ -169,7 +189,7 @@ it("reschedules midnight when the household switches zones and cleans up on unmo
 
 it("prefills an edited expense with two decimals and saves a decimal comma", async () => {
   const page = mount(Ledger, {
-    props: { history: false },
+    props: todayProps,
     global: { stubs: { NuxtLink: { template: "<a><slot /></a>" } } },
   });
   await page.get(".rows button").trigger("click");
@@ -232,7 +252,7 @@ it("formats ledger member labels and household avatar labels across fallbacks", 
   );
 
   const page = mount(Ledger, {
-    props: { history: false },
+    props: todayProps,
     global: { stubs: { NuxtLink: { template: "<a><slot /></a>" } } },
   });
   const memberLabels = page.findAll(".row-card__member").map((node) => node.text());
@@ -277,5 +297,39 @@ it("keeps the expense draft open and clears busy after a failed save", async () 
   expect(page.get<HTMLDialogElement>("dialog").element.open).toBe(true);
   expect(page.get<HTMLInputElement>(".amount").element.value).toBe("9.25");
   expect(submit.element.disabled).toBe(false);
+  page.unmount();
+});
+
+it("moves focus to Undo after a removal, then to the restored row or an Add button", async () => {
+  const [lunch, dinner] = entries;
+  const show = (rows: unknown[], removed: unknown[]) => {
+    month.data!.value = { start: "2026-12-01", entries: rows, removed };
+  };
+  const removeLunch = () => show([dinner], [{ ...lunch, removedAt: 1 }]);
+  const page = mount(Ledger, {
+    props: todayProps,
+    attachTo: document.body,
+    global: { stubs: { NuxtLink: { template: "<a><slot /></a>" } } },
+  });
+  const press = async (selector: string) => {
+    await page.get(selector).trigger("click");
+    await flushPromises();
+  };
+  const remove = async () => {
+    await press("#expense-a");
+    mutation.mockImplementationOnce(async () => removeLunch());
+    await press('.sheet-form [data-variant="danger"]');
+    expect(document.activeElement).toBe(page.get(".alert-banner__action").element);
+  };
+
+  await remove();
+  mutation.mockImplementationOnce(async () => show([lunch, dinner], []));
+  await press(".alert-banner__action");
+  expect(document.activeElement).toBe(page.get("#expense-a").element);
+
+  await remove();
+  mutation.mockImplementationOnce(async () => show([dinner], []));
+  await press(".removed-wrap__discard");
+  expect(document.activeElement?.textContent).toContain("Add expense");
   page.unmount();
 });

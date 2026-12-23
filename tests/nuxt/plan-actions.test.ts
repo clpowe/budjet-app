@@ -54,7 +54,9 @@ const goal: GoalDoc = {
 it("reports a partially created goal and leaves the sheet open", async () => {
   create.mockResolvedValueOnce(goal);
   changeStatus.mockRejectedValueOnce(new Error("Savings queue changed."));
-  const page = mount(PlanGoalSheet, { props: { modelValue: true } });
+  const page = mount(PlanGoalSheet);
+  page.vm.open();
+  await flushPromises();
   await page.get("#plan-goal-name").setValue(goal.name);
   await page.get("#plan-goal-cost").setValue("200");
   await page.get("form").trigger("submit");
@@ -63,7 +65,7 @@ it("reports a partially created goal and leaves the sheet open", async () => {
   expect(changeStatus).toHaveBeenCalledWith({ goalId: goal._id, status: "saving" });
   expect(page.get('[role="alert"]').text()).toBe("Saved as an idea: Savings queue changed.");
   expect(page.emitted("saved")).toEqual([[goal._id]]);
-  expect(page.emitted("update:modelValue")).toBeUndefined();
+  expect(page.get("dialog").element.open).toBe(true);
   expect(page.get<HTMLButtonElement>('button[type="submit"]').element.disabled).toBe(false);
   page.unmount();
 });
@@ -71,9 +73,9 @@ it("reports a partially created goal and leaves the sheet open", async () => {
 it("ignores a duplicate purchase while pending and keeps the sheet open on failure", async () => {
   const request = Promise.withResolvers<void>();
   purchase.mockReturnValueOnce(request.promise);
-  const page = mount(PlanPurchaseSheet, {
-    props: { modelValue: true, goal, availableSavingsCents: 30000n },
-  });
+  const page = mount(PlanPurchaseSheet, { props: { availableSavingsCents: 30000n } });
+  page.vm.open(goal);
+  await flushPromises();
   const form = page.get("form");
   const submit = form.get<HTMLButtonElement>('button[type="submit"]');
   await form.trigger("submit");
@@ -85,14 +87,14 @@ it("ignores a duplicate purchase while pending and keeps the sheet open on failu
   await flushPromises();
   expect(page.get('[role="alert"]').text()).toBe("Could not record this purchase.");
   expect(page.emitted("saved")).toBeUndefined();
-  expect(page.emitted("update:modelValue")).toBeUndefined();
+  expect(page.get("dialog").element.open).toBe(true);
   expect(submit.element.disabled).toBe(false);
 
   purchase.mockResolvedValueOnce(undefined);
   await form.trigger("submit");
   await flushPromises();
   expect(page.emitted("saved")).toEqual([[]]);
-  expect(page.emitted("update:modelValue")).toEqual([[false]]);
+  expect(page.get("dialog").element.open).toBe(false);
   page.unmount();
 });
 
@@ -108,7 +110,9 @@ it("preserves two-step savings entry deletion and lets the user retry", async ()
     kind: "deposit",
     createdAt: 0,
   };
-  const page = mount(PlanSavingsEntrySheet, { props: { modelValue: true, entry } });
+  const page = mount(PlanSavingsEntrySheet);
+  page.vm.open({ entry });
+  await flushPromises();
   const remove = page.get<HTMLButtonElement>('button[data-variant="danger"]');
   await remove.trigger("click");
   expect(remove.text()).toBe("Tap again to delete entry");
@@ -119,7 +123,7 @@ it("preserves two-step savings entry deletion and lets the user retry", async ()
   await flushPromises();
   expect(page.get('[role="alert"]').text()).toBe("Entry changed.");
   expect(page.emitted("deleted")).toBeUndefined();
-  expect(page.emitted("update:modelValue")).toBeUndefined();
+  expect(page.get("dialog").element.open).toBe(true);
   expect(remove.element.disabled).toBe(false);
 
   deleteEntry.mockResolvedValueOnce(undefined);
@@ -127,7 +131,24 @@ it("preserves two-step savings entry deletion and lets the user retry", async ()
   await flushPromises();
   expect(deleteEntry).toHaveBeenLastCalledWith({ entryId: entry._id });
   expect(page.emitted("deleted")).toEqual([[]]);
-  expect(page.emitted("update:modelValue")).toEqual([[false]]);
+  expect(page.get("dialog").element.open).toBe(false);
+  page.unmount();
+});
+
+it("keeps the draft when live data changes while the sheet is open", async () => {
+  const page = mount(PlanPurchaseSheet, { props: { availableSavingsCents: 30000n } });
+  page.vm.open(goal);
+  await flushPromises();
+  const amount = page.get<HTMLInputElement>("#plan-purchase-amount");
+  await amount.setValue("150");
+
+  await page.setProps({ availableSavingsCents: 42000n });
+
+  expect(amount.element.value).toBe("150");
+  expect(
+    page.findAll(".purchase-sheet__row").map((row) => row.get("span:last-child").text()),
+  ).toEqual(["$200.00", "$420.00", "$270.00"]);
+  expect(page.get("dialog").element.open).toBe(true);
   page.unmount();
 });
 

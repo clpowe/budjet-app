@@ -6,6 +6,16 @@ const getErrorMessage = (error: unknown) => {
   return error instanceof Error ? error.message : "An unexpected error occurred";
 };
 
+type AttemptResult<T extends object> = ({ success: true } & T) | { success: false; error: string };
+
+const attempt = async <T extends object>(action: () => Promise<T>): Promise<AttemptResult<T>> => {
+  try {
+    return { success: true, ...(await action()) };
+  } catch (error: unknown) {
+    return { success: false, error: getErrorMessage(error) };
+  }
+};
+
 export const useHousehold = () => {
   const convex = useConvexClient();
   const authGate = useAuthGate();
@@ -15,19 +25,21 @@ export const useHousehold = () => {
 
   watch(
     () => household.value?.pendingTimeZoneEffectiveAt,
-    (effectiveAt) => {
+    (effectiveAt, _previous, onCleanup) => {
       timeZoneNow.value = Date.now();
 
       if (typeof effectiveAt !== "number" || effectiveAt <= timeZoneNow.value) {
         return;
       }
 
-      setTimeout(
+      const timer = setTimeout(
         () => {
           timeZoneNow.value = Date.now();
         },
         effectiveAt - timeZoneNow.value + 1,
       );
+
+      onCleanup(() => clearTimeout(timer));
     },
     { immediate: true },
   );
@@ -41,8 +53,8 @@ export const useHousehold = () => {
     return await convex.mutation(api.users.syncUser, {});
   };
 
-  const createHousehold = async (name: string, allowanceCents?: bigint) => {
-    try {
+  const createHousehold = (name: string, allowanceCents?: bigint) =>
+    attempt(async () => {
       await syncUser();
 
       const householdId = await convex.mutation(api.households.createHousehold, {
@@ -52,14 +64,11 @@ export const useHousehold = () => {
 
       authGate.invalidate();
 
-      return { success: true, householdId };
-    } catch (error: unknown) {
-      return { success: false, error: getErrorMessage(error) };
-    }
-  };
+      return { householdId };
+    });
 
-  const joinHousehold = async (inviteCode: string) => {
-    try {
+  const joinHousehold = (inviteCode: string) =>
+    attempt(async () => {
       await syncUser();
 
       const householdId = await convex.mutation(api.households.joinHousehold, {
@@ -68,37 +77,20 @@ export const useHousehold = () => {
 
       authGate.invalidate();
 
-      return { success: true, householdId };
-    } catch (error: unknown) {
-      return { success: false, error: getErrorMessage(error) };
-    }
-  };
+      return { householdId };
+    });
 
-  const leaveHousehold = async () => {
-    try {
+  const leaveHousehold = () =>
+    attempt(async () => {
       await convex.mutation(api.households.leaveHousehold, {});
 
       authGate.invalidate();
-      return { success: true };
-    } catch (error: unknown) {
-      return {
-        success: false,
-        error: getErrorMessage(error),
-      };
-    }
-  };
 
-  const updateTimeZone = async (timeZone: string) => {
-    try {
-      const result = await convex.mutation(api.households.updateTimeZone, {
-        timeZone,
-      });
+      return {};
+    });
 
-      return { success: true as const, ...result };
-    } catch (error: unknown) {
-      return { success: false as const, error: getErrorMessage(error) };
-    }
-  };
+  const updateTimeZone = (timeZone: string) =>
+    attempt(() => convex.mutation(api.households.updateTimeZone, { timeZone }));
 
   return {
     household,

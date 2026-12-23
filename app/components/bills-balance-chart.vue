@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { defineChart, dot, lineY, ruleY } from "@tanstack/charts";
 import { d3Curve } from "@tanstack/charts/d3/shape";
-import { focusGroupX } from "@tanstack/charts/focus";
 import { decorative } from "@tanstack/charts/mark/decorative";
 import { scaleLinear } from "@tanstack/charts/scales/linear";
 import { tooltip } from "@tanstack/charts/tooltip";
@@ -11,7 +10,14 @@ import type { outlook } from "../../shared/utils/bills";
 import { formatLocalDate } from "../../shared/utils/local-date";
 import { formatCents } from "../../shared/utils/money-cents";
 import { dailyBillBalances } from "../utils/bill-balances";
-import { axisLabels } from "../utils/chart-options";
+import {
+  axisLabels,
+  chartBase,
+  chartMargin,
+  dollarYAxis,
+  formatBalanceAxisDollars,
+  toDollars,
+} from "../utils/chart-options";
 
 const props = withDefaults(
   defineProps<{
@@ -22,13 +28,6 @@ const props = withDefaults(
   { cushion: () => 0n },
 );
 
-const currency = new Intl.NumberFormat("en-US", {
-  style: "currency",
-  currency: "USD",
-  notation: "compact",
-  maximumFractionDigits: 2,
-});
-
 const hasCushion = computed(() => props.cushion > 0n);
 
 const days = computed(() =>
@@ -36,7 +35,7 @@ const days = computed(() =>
     index,
     cents,
     label: formatLocalDate(date, { month: "short", day: "numeric" }),
-    balance: Number(cents) / 100,
+    balance: toDollars(cents),
     amount: formatCents(cents),
   })),
 );
@@ -78,7 +77,7 @@ const definition = computed(() => {
   const rows = days.value;
   const last = rows.length - 1;
   const cushion = props.cushion;
-  const cushionDollars = Number(cushion) / 100;
+  const cushionDollars = toDollars(cushion);
   const withCushion = cushion > 0n;
   const balances = rows.map((row) => row.balance);
   const floors = withCushion ? [cushionDollars] : [];
@@ -155,21 +154,10 @@ const definition = computed(() => {
       y: {
         scale: scaleLinear().domain([low - pad, high + pad]),
         grid: true,
-        axis: {
-          line: false,
-          ticks: { count: 4, size: 0, padding: 6, format: (value) => currency.format(value) },
-          tickLabels: axisLabels,
-        },
+        axis: dollarYAxis({ count: 4, format: formatBalanceAxisDollars }),
       },
-      theme: {
-        foreground: "var(--text-primary)",
-        muted: "var(--text-muted)",
-        grid: "var(--guide-line)",
-      },
-      margin: { top: 6, right: 22, bottom: 28, left: 54 },
-      focus: focusGroupX,
-      keyboard: true,
-      maxFocusDistance: Number.POSITIVE_INFINITY,
+      ...chartBase,
+      margin: chartMargin({ top: 6 }),
     },
     {
       tooltip: {

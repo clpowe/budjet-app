@@ -3,8 +3,8 @@ import { api } from "../../convex/_generated/api";
 import type { Doc } from "../../convex/_generated/dataModel";
 import { formatCents } from "../../shared/utils/money-cents";
 import { formatAbsoluteFixedInput, readAmount } from "../utils/money-input";
+import MoneyDirectionSwitcher from "./money-direction-switcher.vue";
 import UiAppSheet from "./ui/app-sheet.vue";
-import UiSegmentedSwitcher from "./ui/segmented-switcher.vue";
 
 defineProps<{ today: string }>();
 const emit = defineEmits<{ saved: [date: string] }>();
@@ -19,18 +19,6 @@ const notes = ref("");
 const amount = ref("");
 const incoming = ref(false);
 const date = ref("");
-
-const directionOptions = [
-  { value: "out", label: "Money out" },
-  { value: "in", label: "Money in" },
-];
-
-const direction = computed({
-  get: () => (incoming.value ? "in" : "out"),
-  set: (value: string) => {
-    incoming.value = value === "in";
-  },
-});
 
 const title = computed(() => (removing.value ? "Remove transaction?" : "Edit posted transaction"));
 
@@ -109,10 +97,9 @@ async function submit() {
       </template>
 
       <template v-else>
-        <UiSegmentedSwitcher
+        <MoneyDirectionSwitcher
           v-if="!original.included && !original.paydayKey"
-          v-model="direction"
-          :options="directionOptions"
+          v-model:incoming="incoming"
           aria-label="Transaction type"
         />
         <label class="c-field">

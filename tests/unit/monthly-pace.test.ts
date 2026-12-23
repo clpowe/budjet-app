@@ -11,16 +11,16 @@ it("projects the current pace and rounds the recovery target down to whole cents
     projected: 175667n,
     daily: 4578n,
     reduction: 422n,
-    status: "Off track",
+    status: "off-track",
   });
 });
 it.each([
-  [60000n, "On track"],
-  [60001n, "Watch spending"],
-  [66000n, "Watch spending"],
-  [66001n, "Off track"],
-  [155000n, "Budget used"],
-  [155001n, "Over budget"],
+  [60000n, "on-track"],
+  [60001n, "watch"],
+  [66000n, "watch"],
+  [66001n, "off-track"],
+  [155000n, "used"],
+  [155001n, "over"],
 ] as const)("classifies %s cents", (spent, status) => {
   const pace = monthlyPace(december, 12, spent);
   expect(pace.status).toBe(status);

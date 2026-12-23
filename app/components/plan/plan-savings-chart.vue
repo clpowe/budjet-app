@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { areaY, crosshair, defineChart, dot, lineY, ruleY } from "@tanstack/charts";
-import { focusGroupX } from "@tanstack/charts/focus";
 import { decorative } from "@tanstack/charts/mark/decorative";
 import { scaleLinear } from "@tanstack/charts/scales/linear";
 import { tooltip } from "@tanstack/charts/tooltip";
@@ -9,7 +8,15 @@ import { computed } from "vue";
 import { formatLocalDate } from "../../../shared/utils/local-date";
 import { formatCents } from "../../../shared/utils/money-cents";
 import type { SavingsHistoryPoint } from "../../../shared/utils/savings";
-import { axisLabels } from "../../utils/chart-options";
+import {
+  axisLabels,
+  chartBase,
+  chartMargin,
+  chartTheme,
+  dollarYAxis,
+  formatWholeDollars,
+  toDollars,
+} from "../../utils/chart-options";
 
 const props = withDefaults(
   defineProps<{
@@ -23,12 +30,6 @@ const props = withDefaults(
 );
 
 type Row = { index: number; localDate: string; label: string; balance: number };
-
-const compactMoney = new Intl.NumberFormat("en-US", {
-  style: "currency",
-  currency: "USD",
-  maximumFractionDigits: 0,
-});
 
 const fullMoney = new Intl.NumberFormat("en-US", {
   style: "currency",
@@ -46,7 +47,7 @@ const rows = computed<Row[]>(() =>
     index,
     localDate: point.localDate,
     label: formatDay(point.localDate),
-    balance: Number(point.balanceCents) / 100,
+    balance: toDollars(point.balanceCents),
   })),
 );
 
@@ -151,29 +152,13 @@ const definition = computed(() => {
       y: {
         scale: scaleLinear().domain([low, high + paddingTop]),
         grid: true,
-        axis: {
-          line: false,
-          ticks: {
-            count: 4,
-            size: 0,
-            padding: 8,
-            format: (value) => compactMoney.format(value),
-          },
-          tickLabels: axisLabels,
-        },
+        axis: dollarYAxis({ count: 4, padding: 8, format: formatWholeDollars }),
       },
-      theme: {
-        foreground: "var(--text-primary)",
-        muted: "var(--text-muted)",
-        grid: "var(--guide-line)",
-        palette: ["var(--border-ink)"],
-      },
-      focus: focusGroupX,
+      ...chartBase,
+      theme: { ...chartTheme, palette: ["var(--border-ink)"] },
       focusRing: false,
-      maxFocusDistance: Number.POSITIVE_INFINITY,
-      keyboard: true,
       clip: true,
-      margin: { top: 10, right: 16, bottom: 28, left: 56 },
+      margin: chartMargin({ right: 16, left: 56 }),
     },
     {
       tooltip: {

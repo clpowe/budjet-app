@@ -4,13 +4,12 @@ import { formatCents, formatCompactMoney } from "../../../shared/utils/money-cen
 import UiBlueprintFrame from "../ui/blueprint-frame.vue";
 import PlanSavingsChart from "./plan-savings-chart.vue";
 import {
-  formatShortLocalDate,
-  formatSignedCents,
   usePlanContext,
   type SavingsEntry,
   type SavingsHistoryPoint,
   type SavingsSummary,
 } from "../../composables/use-plan";
+import { formatShortLocalDate, formatSignedCents } from "../../utils/plan-format";
 
 const props = defineProps<{
   summary: SavingsSummary;

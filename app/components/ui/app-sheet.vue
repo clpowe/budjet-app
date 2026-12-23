@@ -1,22 +1,19 @@
 <script setup lang="ts">
-import { ref, useId, watch } from "vue";
+import { ref, useId } from "vue";
 
-const props = withDefaults(
+withDefaults(
   defineProps<{
-    modelValue?: boolean;
     eyebrow?: string;
     title: string;
     cancelLabel?: string;
   }>(),
   {
-    modelValue: undefined,
     eyebrow: undefined,
     cancelLabel: "Cancel",
   },
 );
 
 const emit = defineEmits<{
-  "update:modelValue": [value: boolean];
   close: [];
 }>();
 
@@ -31,7 +28,6 @@ function open() {
     lastFocused = document.activeElement;
   }
   dialog.showModal();
-  emit("update:modelValue", true);
 }
 
 function close() {
@@ -41,7 +37,6 @@ function close() {
 }
 
 function onNativeClose() {
-  emit("update:modelValue", false);
   emit("close");
   const target = lastFocused;
   lastFocused = null;
@@ -55,19 +50,6 @@ function onBackdropClick(event: MouseEvent) {
     close();
   }
 }
-
-watch(
-  () => props.modelValue,
-  (isOpen) => {
-    if (isOpen === undefined) return;
-    if (isOpen) {
-      open();
-    } else {
-      close();
-    }
-  },
-  { flush: "post", immediate: true },
-);
 
 defineExpose({
   open,

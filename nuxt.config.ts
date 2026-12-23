@@ -1,6 +1,7 @@
 // https://nuxt.com/docs/api/configuration/nuxt-config
 import type { NuxtConfig } from "nuxt/schema";
 import { fileURLToPath } from "url";
+import { THEME_STORAGE_KEY } from "./shared/utils/theme";
 
 const convexUrls = {
   development: "https://hip-caribou-985.convex.cloud",
@@ -27,8 +28,7 @@ export default {
       ],
       script: [
         {
-          innerHTML:
-            "(function(){try{var t=localStorage.getItem('tmt-theme');if(t==='light'||t==='dark'){document.documentElement.dataset.modeTheme=t;}}catch(e){}})();",
+          innerHTML: `(function(){try{var t=localStorage.getItem('${THEME_STORAGE_KEY}');if(t==='light'||t==='dark'){document.documentElement.dataset.modeTheme=t;}}catch(e){}})();`,
         },
       ],
     },

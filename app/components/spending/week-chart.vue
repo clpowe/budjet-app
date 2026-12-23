@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { barY, defineChart, tickY } from "@tanstack/charts";
-import { focusGroupX } from "@tanstack/charts/focus";
 import { decorative } from "@tanstack/charts/mark/decorative";
 import { scaleBand } from "@tanstack/charts/scales/band";
 import { scaleLinear } from "@tanstack/charts/scales/linear";
@@ -10,7 +9,13 @@ import { computed } from "vue";
 import { api } from "../../../convex/_generated/api";
 import { addLocalDays, formatLocalDate } from "../../../shared/utils/local-date";
 import { formatCents } from "../../../shared/utils/money-cents";
-import { axisLabels, chartTheme, formatAxisDollars, toDollars } from "../../utils/chart-options";
+import {
+  axisLabels,
+  chartBase,
+  chartMargin,
+  dollarYAxis,
+  toDollars,
+} from "../../utils/chart-options";
 import { sumByDate, weekRows } from "../../utils/spending-charts";
 import type { BudgetSource } from "../../utils/spending-charts";
 import ChartCard from "../ui/chart-card.vue";
@@ -92,17 +97,10 @@ const definition = computed(() => {
       y: {
         scale: scaleLinear().domain([0, high * 1.08 || 1]),
         grid: true,
-        axis: {
-          line: false,
-          ticks: { count: 3, size: 0, padding: 6, format: formatAxisDollars },
-          tickLabels: axisLabels,
-        },
+        axis: dollarYAxis({ count: 3 }),
       },
-      theme: chartTheme,
-      margin: { top: 10, right: 8, bottom: 28, left: 54 },
-      focus: focusGroupX,
-      keyboard: true,
-      maxFocusDistance: Number.POSITIVE_INFINITY,
+      ...chartBase,
+      margin: chartMargin({ right: 8 }),
     },
     {
       tooltip: {

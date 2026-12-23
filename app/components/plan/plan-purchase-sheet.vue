@@ -1,64 +1,49 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, ref, shallowRef } from "vue";
 import { formatCents, formatCompactMoney } from "../../../shared/utils/money-cents";
 import UiAppSheet from "../ui/app-sheet.vue";
 import UiBlueprintFrame from "../ui/blueprint-frame.vue";
 import { usePlanActions, usePlanContext, type GoalDoc } from "../../composables/use-plan";
 import { formatAbsoluteCompactInput, parseDollarInput } from "../../utils/money-input";
 
-const props = withDefaults(
-  defineProps<{
-    modelValue: boolean;
-    goal: GoalDoc | null;
-    availableSavingsCents: bigint;
-    mode?: "purchase" | "correct";
-  }>(),
-  {
-    mode: "purchase",
-  },
-);
+const props = defineProps<{
+  availableSavingsCents: bigint;
+}>();
 
 const emit = defineEmits<{
-  "update:modelValue": [value: boolean];
   saved: [];
 }>();
 
 const { todayLocalDate } = usePlanContext();
 const { purchaseGoal, correctPurchase } = usePlanActions();
 
+const sheet = ref<InstanceType<typeof UiAppSheet>>();
+const goal = shallowRef<GoalDoc | null>(null);
+const mode = ref<"purchase" | "correct">("purchase");
 const amountInput = ref("");
 const localDate = ref("");
 const { busy: isSubmitting, error: errorMessage, run } = useGuardedAction();
 
-const isCorrectMode = computed(() => props.mode === "correct");
+const isCorrectMode = computed(() => mode.value === "correct");
 const sheetEyebrow = computed(() => (isCorrectMode.value ? "CORRECT PURCHASE" : "RECORD PURCHASE"));
 const sheetTitle = computed(() =>
-  props.goal ? props.goal.name : isCorrectMode.value ? "Correct amount" : "Record purchase",
+  goal.value ? goal.value.name : isCorrectMode.value ? "Correct amount" : "Record purchase",
 );
 
-function resetForm() {
+function open(target: GoalDoc, nextMode: "purchase" | "correct" = "purchase") {
+  goal.value = target;
+  mode.value = nextMode;
   errorMessage.value = "";
   localDate.value = todayLocalDate.value;
-  if (!props.goal) {
-    amountInput.value = "";
-    return;
-  }
   const initialCents =
-    isCorrectMode.value && props.goal.actualCostCents !== undefined
-      ? props.goal.actualCostCents
-      : props.goal.estimatedCostCents;
+    nextMode === "correct" && target.actualCostCents !== undefined
+      ? target.actualCostCents
+      : target.estimatedCostCents;
   amountInput.value = formatAbsoluteCompactInput(initialCents);
+  sheet.value?.open();
 }
 
-watch(
-  () => [props.modelValue, props.goal, props.mode] as const,
-  ([isOpen]) => {
-    if (isOpen) {
-      resetForm();
-    }
-  },
-  { immediate: true },
-);
+defineExpose({ open });
 
 const parsedAmountCents = computed(() => parseDollarInput(amountInput.value));
 
@@ -66,8 +51,8 @@ const poolPreview = computed(() => {
   const current = props.availableSavingsCents;
   const amount = parsedAmountCents.value ?? 0n;
   const priorActual =
-    isCorrectMode.value && props.goal?.actualCostCents !== undefined
-      ? props.goal.actualCostCents
+    isCorrectMode.value && goal.value?.actualCostCents !== undefined
+      ? goal.value.actualCostCents
       : 0n;
   const baseline = isCorrectMode.value ? current + priorActual : current;
   const rawAfter = baseline - amount;
@@ -88,8 +73,8 @@ const submitLabel = computed(() => {
 });
 
 async function onSubmit() {
-  const goal = props.goal;
-  if (!goal || isSubmitting.value) return;
+  const target = goal.value;
+  if (!target || isSubmitting.value) return;
   errorMessage.value = "";
 
   const actualAmountCents = parsedAmountCents.value;
@@ -106,11 +91,11 @@ async function onSubmit() {
   await run(true, async () => {
     const result = isCorrectMode.value
       ? await correctPurchase({
-          goalId: goal._id,
+          goalId: target._id,
           actualAmountCents,
         })
       : await purchaseGoal({
-          goalId: goal._id,
+          goalId: target._id,
           actualAmountCents,
           localDate: localDate.value,
         });
@@ -118,18 +103,13 @@ async function onSubmit() {
     if (!result.success) return result;
 
     emit("saved");
-    emit("update:modelValue", false);
+    sheet.value?.close();
   });
 }
 </script>
 
 <template>
-  <UiAppSheet
-    :model-value="modelValue"
-    :eyebrow="sheetEyebrow"
-    :title="sheetTitle"
-    @update:model-value="emit('update:modelValue', $event)"
-  >
+  <UiAppSheet ref="sheet" :eyebrow="sheetEyebrow" :title="sheetTitle">
     <form v-if="goal" class="purchase-sheet c-stack" @submit.prevent="onSubmit">
       <UiBlueprintFrame strong compact class="purchase-sheet__amount-frame">
         <span class="u-overline u-muted">ACTUAL AMOUNT</span>

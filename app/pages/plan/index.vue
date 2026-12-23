@@ -8,13 +8,13 @@ import PlanSavingsEntrySheet from "../../components/plan/plan-savings-entry-shee
 import PlanSavingsView from "../../components/plan/plan-savings-view.vue";
 import UiSegmentedSwitcher from "../../components/ui/segmented-switcher.vue";
 import {
-  formatMonthYearUpper,
   SAVINGS_HISTORY_DAYS,
   usePlanContext,
   type ActiveGoal,
   type ManualSavingsKind,
   type SavingsEntry,
 } from "../../composables/use-plan";
+import { formatMonthYearUpper } from "../../utils/plan-format";
 
 type PlanTab = "goals" | "savings";
 
@@ -76,33 +76,24 @@ const headerOverline = computed(() => {
   return monthYearLabel.value ? `${prefix} · ${monthYearLabel.value}` : prefix;
 });
 
-// Sheets state
-const goalSheetOpen = ref(false);
-const entrySheetOpen = ref(false);
-const entryInitialKind = ref<ManualSavingsKind>("deposit");
-const editingEntry = ref<SavingsEntry | null>(null);
-const purchaseSheetOpen = ref(false);
-const purchaseTarget = ref<ActiveGoal | null>(null);
+const goalSheet = ref<InstanceType<typeof PlanGoalSheet>>();
+const entrySheet = ref<InstanceType<typeof PlanSavingsEntrySheet>>();
+const purchaseSheet = ref<InstanceType<typeof PlanPurchaseSheet>>();
 
 function openNewPlan() {
-  goalSheetOpen.value = true;
+  goalSheet.value?.open();
 }
 
 function openAddMoney(kind: ManualSavingsKind = "deposit") {
-  editingEntry.value = null;
-  entryInitialKind.value = kind;
-  entrySheetOpen.value = true;
+  entrySheet.value?.open({ kind });
 }
 
 function openEditEntry(entry: SavingsEntry) {
-  editingEntry.value = entry;
-  entryInitialKind.value = entry.kind === "withdrawal" ? "withdrawal" : "deposit";
-  entrySheetOpen.value = true;
+  entrySheet.value?.open({ entry });
 }
 
 function openPurchase(goal: ActiveGoal) {
-  purchaseTarget.value = goal;
-  purchaseSheetOpen.value = true;
+  purchaseSheet.value?.open(goal);
 }
 
 function onHeaderAction() {
@@ -179,21 +170,11 @@ const isSavingsLoading = computed(
       />
     </template>
 
-    <PlanGoalSheet v-model="goalSheetOpen" :default-start-saving="true" />
+    <PlanGoalSheet ref="goalSheet" />
 
-    <PlanSavingsEntrySheet
-      v-model="entrySheetOpen"
-      :initial-kind="entryInitialKind"
-      :entry="editingEntry"
-      :available-savings-cents="availableSavingsCents"
-    />
+    <PlanSavingsEntrySheet ref="entrySheet" :available-savings-cents="availableSavingsCents" />
 
-    <PlanPurchaseSheet
-      v-model="purchaseSheetOpen"
-      :goal="purchaseTarget"
-      :available-savings-cents="availableSavingsCents"
-      mode="purchase"
-    />
+    <PlanPurchaseSheet ref="purchaseSheet" :available-savings-cents="availableSavingsCents" />
   </div>
 </template>
 

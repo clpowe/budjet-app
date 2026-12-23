@@ -9,13 +9,6 @@ import UiBlueprintFrame from "../ui/blueprint-frame.vue";
 import UiStatusBadge from "../ui/status-badge.vue";
 import PlanGoalsProjection from "./plan-goals-projection.vue";
 import {
-  computeFundingPercent,
-  formatMediumLocalDate,
-  formatPriorityUpper,
-  formatRankTag,
-  formatShortLocalDate,
-  getGoalTargetDailyCents,
-  timestampToLocalDate,
   usePlanActions,
   usePlanContext,
   type ActiveGoal,
@@ -23,6 +16,16 @@ import {
   type GoalListResult,
   type SavingsEntry,
 } from "../../composables/use-plan";
+import {
+  computeFundingPercent,
+  formatMediumLocalDate,
+  formatPriorityUpper,
+  formatRankTag,
+  formatShortLocalDate,
+  getGoalTargetDailyCents,
+  goalReadiness,
+  timestampToLocalDate,
+} from "../../utils/plan-format";
 
 const props = defineProps<{
   goals: GoalListResult;
@@ -58,7 +61,7 @@ watch(
 );
 
 const readyCount = computed(
-  () => props.goals.active.filter((goal) => goal.remainingCents === 0n).length,
+  () => props.goals.active.filter((goal) => goalReadiness(goal) === "ready").length,
 );
 
 const totalAllocatedCents = computed(() =>
@@ -97,10 +100,12 @@ const comingUpGoals = computed(() => {
     .filter((goal): goal is ActiveGoal & { targetDate: number } => goal.targetDate !== undefined)
     .map((goal) => {
       const localDate = timestampToLocalDate(goal.targetDate, effectiveTimeZone.value);
-      const isReady = goal.remainingCents === 0n;
+      const readiness = goalReadiness(goal);
       const pct = computeFundingPercent(goal.progressBasisPoints);
-      const state = isReady ? "ready" : goal.allocatedCents > 0n ? "progress" : "queued";
-      const statusText = isReady ? "READY" : goal.allocatedCents > 0n ? `${pct}% FUNDED` : "QUEUED";
+      const state =
+        readiness === "ready" ? "ready" : readiness === "partial" ? "progress" : "queued";
+      const statusText =
+        readiness === "ready" ? "READY" : readiness === "partial" ? `${pct}% FUNDED` : "QUEUED";
       return {
         goal,
         localDate,
@@ -332,7 +337,7 @@ async function handleUndoPurchase(goalId: Id<"goals">) {
             v-for="(goal, index) in localActive"
             :key="goal._id"
             class="queue-card"
-            :class="{ 'queue-card--ready': goal.remainingCents === 0n }"
+            :class="{ 'queue-card--ready': goalReadiness(goal) === 'ready' }"
           >
             <div class="queue-card__main">
               <div class="queue-card__gutter">
@@ -368,7 +373,11 @@ async function handleUndoPurchase(goalId: Id<"goals">) {
                   </div>
 
                   <div class="queue-card__aside">
-                    <UiStatusBadge v-if="goal.remainingCents === 0n" tone="payday" label="READY" />
+                    <UiStatusBadge
+                      v-if="goalReadiness(goal) === 'ready'"
+                      tone="payday"
+                      label="READY"
+                    />
                     <NuxtLink
                       v-else
                       :to="`/plan/${goal._id}`"
@@ -391,13 +400,13 @@ async function handleUndoPurchase(goalId: Id<"goals">) {
                 >
                   <div
                     class="queue-card__bar-fill"
-                    :class="{ 'queue-card__bar-fill--ready': goal.remainingCents === 0n }"
+                    :class="{ 'queue-card__bar-fill--ready': goalReadiness(goal) === 'ready' }"
                     :style="{ width: `${computeFundingPercent(goal.progressBasisPoints)}%` }"
                   />
                 </div>
 
                 <div class="queue-card__metrics u-overline u-tabular">
-                  <template v-if="goal.remainingCents === 0n">
+                  <template v-if="goalReadiness(goal) === 'ready'">
                     <span class="u-secondary">
                       {{ formatCompactMoney(goal.allocatedCents) }} /
                       {{ formatCompactMoney(goal.estimatedCostCents) }} FUNDED
@@ -441,7 +450,7 @@ async function handleUndoPurchase(goalId: Id<"goals">) {
               </div>
             </div>
 
-            <footer v-if="goal.remainingCents === 0n" class="queue-card__ready-bar">
+            <footer v-if="goalReadiness(goal) === 'ready'" class="queue-card__ready-bar">
               <span class="u-overline u-payday">FULLY COVERED BY POOL</span>
               <button
                 type="button"

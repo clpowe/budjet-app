@@ -3,24 +3,24 @@ import BlueprintFrame from "./ui/blueprint-frame.vue";
 import StatusBadge from "./ui/status-badge.vue";
 import { formatLocalDate } from "../../shared/utils/local-date";
 import { formatCents } from "../../shared/utils/money-cents";
-import { monthlyPace } from "../../shared/utils/monthly-pace";
+import { monthlyPace, type MonthlyPaceStatus } from "../../shared/utils/monthly-pace";
+
+const PACE_META: Record<
+  MonthlyPaceStatus,
+  { label: string; badge: "payday" | "watch" | "over"; tone: "on-track" | "watch" | "over" }
+> = {
+  "on-track": { label: "On track", badge: "payday", tone: "on-track" },
+  watch: { label: "Watch spending", badge: "watch", tone: "watch" },
+  used: { label: "Budget used", badge: "watch", tone: "watch" },
+  "off-track": { label: "Off track", badge: "over", tone: "over" },
+  over: { label: "Over budget", badge: "over", tone: "over" },
+};
 
 const props = defineProps<{ today: string; limits: bigint[]; spent: bigint }>();
 
 const month = computed(() => formatLocalDate(props.today, { month: "long" }));
 const pace = computed(() => monthlyPace(props.limits, Number(props.today.slice(-2)), props.spent));
-
-const badgeTone = computed<"payday" | "watch" | "over">(() => {
-  if (pace.value.status === "On track") return "payday";
-  if (pace.value.status === "Watch spending" || pace.value.status === "Budget used") return "watch";
-  return "over";
-});
-
-const statusKey = computed<"on-track" | "watch" | "over">(() => {
-  if (pace.value.status === "On track") return "on-track";
-  if (pace.value.status === "Watch spending" || pace.value.status === "Budget used") return "watch";
-  return "over";
-});
+const paceMeta = computed(() => PACE_META[pace.value.status]);
 
 function ratio(amount: bigint) {
   if (pace.value.budget <= 0n) return 0;
@@ -48,15 +48,14 @@ const varianceLabel = computed(() => {
     as="section"
     class="monthly"
     aria-labelledby="month-title"
-    :data-status="pace.status"
-    :data-tone="statusKey"
+    :data-tone="paceMeta.tone"
   >
     <div class="monthly__head">
       <div class="monthly__title-group">
         <h2 id="month-title" class="monthly__title">
           {{ month }}<span class="u-visually-hidden"> overview</span>
         </h2>
-        <StatusBadge :tone="badgeTone" :label="pace.status" />
+        <StatusBadge :tone="paceMeta.badge" :label="paceMeta.label" />
       </div>
 
       <div class="monthly__link-wrap">

@@ -1,36 +1,25 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, ref, shallowRef } from "vue";
 import { getLocalDayBounds } from "../../../shared/utils/local-date";
 import UiAppSheet from "../ui/app-sheet.vue";
 import {
-  timestampToLocalDate,
   usePlanActions,
   usePlanContext,
   type GoalDoc,
   type GoalPriority,
 } from "../../composables/use-plan";
 import { formatAbsoluteCompactInput, parseDollarInput } from "../../utils/money-input";
-
-const props = withDefaults(
-  defineProps<{
-    modelValue: boolean;
-    goal?: GoalDoc | null;
-    defaultStartSaving?: boolean;
-  }>(),
-  {
-    goal: null,
-    defaultStartSaving: true,
-  },
-);
+import { timestampToLocalDate } from "../../utils/plan-format";
 
 const emit = defineEmits<{
-  "update:modelValue": [value: boolean];
   saved: [goalId: string];
 }>();
 
 const { effectiveTimeZone } = usePlanContext();
 const { createGoal, updateGoal, changeGoalStatus } = usePlanActions();
 
+const sheet = ref<InstanceType<typeof UiAppSheet>>();
+const goal = shallowRef<GoalDoc | null>(null);
 const name = ref("");
 const costInput = ref("");
 const targetDate = ref("");
@@ -39,7 +28,7 @@ const notes = ref("");
 const startSavingNow = ref(true);
 const { busy: isSubmitting, error: errorMessage, run } = useGuardedAction();
 
-const isEditing = computed(() => Boolean(props.goal));
+const isEditing = computed(() => Boolean(goal.value));
 const sheetTitle = computed(() => (isEditing.value ? "Edit plan" : "New plan"));
 const sheetEyebrow = computed(() => (isEditing.value ? "UPDATE PLAN" : "SAVINGS QUEUE"));
 
@@ -49,9 +38,9 @@ const priorityOptions: { value: GoalPriority; label: string }[] = [
   { value: "low", label: "Low" },
 ];
 
-function resetForm() {
+function open(existing?: GoalDoc) {
+  goal.value = existing ?? null;
   errorMessage.value = "";
-  const existing = props.goal;
   if (existing) {
     name.value = existing.name;
     costInput.value = formatAbsoluteCompactInput(existing.estimatedCostCents);
@@ -68,19 +57,12 @@ function resetForm() {
     targetDate.value = "";
     priority.value = "medium";
     notes.value = "";
-    startSavingNow.value = props.defaultStartSaving;
+    startSavingNow.value = true;
   }
+  sheet.value?.open();
 }
 
-watch(
-  () => [props.modelValue, props.goal] as const,
-  ([isOpen]) => {
-    if (isOpen) {
-      resetForm();
-    }
-  },
-  { immediate: true },
-);
+defineExpose({ open });
 
 const parsedCostCents = computed(() => parseDollarInput(costInput.value));
 
@@ -110,10 +92,11 @@ async function onSubmit() {
     }
   }
 
+  const existing = goal.value;
   await run(true, async () => {
-    if (props.goal) {
+    if (existing) {
       const result = await updateGoal({
-        goalId: props.goal._id,
+        goalId: existing._id,
         name: trimmedName,
         estimatedCostCents,
         priority: priority.value,
@@ -124,7 +107,7 @@ async function onSubmit() {
       if (!result.success) return result;
 
       emit("saved", result.data._id);
-      emit("update:modelValue", false);
+      sheet.value?.close();
       return;
     }
 
@@ -151,18 +134,13 @@ async function onSubmit() {
     }
 
     emit("saved", createResult.data._id);
-    emit("update:modelValue", false);
+    sheet.value?.close();
   });
 }
 </script>
 
 <template>
-  <UiAppSheet
-    :model-value="modelValue"
-    :eyebrow="sheetEyebrow"
-    :title="sheetTitle"
-    @update:model-value="emit('update:modelValue', $event)"
-  >
+  <UiAppSheet ref="sheet" :eyebrow="sheetEyebrow" :title="sheetTitle">
     <form class="goal-sheet c-stack" @submit.prevent="onSubmit">
       <div class="c-field">
         <label for="plan-goal-name">Name</label>

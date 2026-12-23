@@ -10,6 +10,7 @@ import UiAllowanceRuler from "../../components/ui/allowance-ruler.vue";
 import UiBlueprintFrame from "../../components/ui/blueprint-frame.vue";
 import UiHouseholdAvatars from "../../components/ui/household-avatars.vue";
 import UiStatusBadge from "../../components/ui/status-badge.vue";
+import { usePlanActions, usePlanContext, type GoalStatus } from "../../composables/use-plan";
 import {
   computeFundingPercent,
   formatDaysRemainingLabel,
@@ -18,11 +19,9 @@ import {
   formatRankTag,
   formatShortLocalDate,
   getGoalTargetDailyCents,
+  goalReadiness,
   timestampToLocalDate,
-  usePlanActions,
-  usePlanContext,
-  type GoalStatus,
-} from "../../composables/use-plan";
+} from "../../utils/plan-format";
 
 const route = useRoute();
 const router = useRouter();
@@ -46,16 +45,15 @@ useHead({
   ),
 });
 
-const editSheetOpen = ref(false);
-const purchaseSheetOpen = ref(false);
-const purchaseMode = ref<"purchase" | "correct">("purchase");
+const editSheet = ref<InstanceType<typeof PlanGoalSheet>>();
+const purchaseSheet = ref<InstanceType<typeof PlanPurchaseSheet>>();
 const { busy: isActing, error: actionError, run } = useGuardedAction();
 const confirmDelete = ref(false);
 
 const isPurchased = computed(() => goal.value?.status === "purchased");
 const isSaving = computed(() => goal.value?.status === "saving");
 const isReady = computed(
-  () => Boolean(goal.value) && !isPurchased.value && goal.value!.remainingCents === 0n,
+  () => Boolean(goal.value) && !isPurchased.value && goalReadiness(goal.value!) === "ready",
 );
 
 const statusOverline = computed(() => {
@@ -125,8 +123,7 @@ const paceCallout = computed(() => {
 });
 
 function openPurchaseSheet(mode: "purchase" | "correct") {
-  purchaseMode.value = mode;
-  purchaseSheetOpen.value = true;
+  if (goal.value) purchaseSheet.value?.open(goal.value, mode);
 }
 
 async function handleChangeStatus(status: GoalStatus) {
@@ -164,7 +161,7 @@ async function handleUndoPurchase() {
         type="button"
         class="btn plan-detail__edit"
         data-variant="secondary"
-        @click="editSheetOpen = true"
+        @click="editSheet?.open(goal)"
       >
         Edit plan
       </button>
@@ -416,13 +413,11 @@ async function handleUndoPurchase() {
         </div>
       </div>
 
-      <PlanGoalSheet v-model="editSheetOpen" :goal="goal" />
+      <PlanGoalSheet ref="editSheet" />
 
       <PlanPurchaseSheet
-        v-model="purchaseSheetOpen"
-        :goal="goal"
+        ref="purchaseSheet"
         :available-savings-cents="goal.availableSavingsCents"
-        :mode="purchaseMode"
       />
     </template>
   </div>
