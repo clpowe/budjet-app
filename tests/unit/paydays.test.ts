@@ -127,6 +127,20 @@ it("uses earlier income and preserves odd cents with a zero minimum", () => {
   expect(result.projected).toBe(499999n);
 });
 
+it("projects the household's own deposit amount but never a missed one", () => {
+  const settings = { ...funding, preferences: { ...defaultPaydays, deposit: 100050n } };
+  const plans = [bill("2026-12-20", -50000n)];
+  const result = project(plans, 0n, settings);
+  expect(result.deposits.map((d) => d.projectedAmount)).toEqual([100050n, 100050n]);
+  expect(result.upcoming[0]?.lowest).toBe(50050n);
+  expect(result.monthTotal).toBe(200100n);
+  expect(result.projected).toBe(150100n);
+
+  const late = project(plans, 0n, settings, "2026-12-17");
+  expect(late.awaiting[0]).toMatchObject({ date: "2026-12-15", projectedAmount: 0n });
+  expect(late.upcoming[0]?.projectedAmount).toBe(100050n);
+});
+
 it("separates the immediate gap and assigns undated bills to their chosen payday", () => {
   const plans = [
     bill("2026-12-14", -15000n),

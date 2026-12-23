@@ -30,12 +30,15 @@
 
 ## Open questions
 
-- Should a household with two earners enter one combined amount, or one per payday slot? Default: one amount for both slots, until this proves wrong.
+- Should a household with two earners enter one combined amount, or one per payday slot? Decided 2026-12-23: one amount for both paydays.
 
 ## Progress
 
-- [ ] A. Schema and mutation
-- [ ] B. Projection
-- [ ] C. Settings UI
+- [x] A. Schema and mutation
+- [x] B. Projection
+- [x] C. Settings UI
 
 ### Log
+
+- 2026-12-23: Tests written for A, B and C (red until the source lands). `bills.view` will merge stored preferences over `defaultPaydays`, so readers always receive a `deposit` and `outlook` needs no fallback of its own. Only the stored validator has `deposit` optional.
+- 2026-12-23: Source applied for A, B and C. One amount for both paydays confirmed.

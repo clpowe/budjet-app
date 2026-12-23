@@ -6,7 +6,12 @@ export const paydaySettings = v.object({
   second: v.number(),
   cushion: v.int64(),
   adjust: v.boolean(),
+  deposit: v.int64(),
 });
+// Accounts saved before the deposit became configurable have no amount.
+export const storedPaydaySettings = paydaySettings
+  .omit("deposit")
+  .extend({ deposit: v.optional(v.int64()) });
 export const paydayFields = { key: v.string(), date: v.string(), amount: v.optional(v.int64()) };
 export const planFields = {
   name: v.string(),

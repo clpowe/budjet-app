@@ -1,7 +1,13 @@
 import { Temporal } from "./temporal";
 import { addLocalDays, getNextMonthStart } from "./local-date";
 
-export const defaultPaydays = { first: 15, second: 31, adjust: true, cushion: 10000n };
+export const defaultPaydays = {
+  first: 15,
+  second: 31,
+  adjust: true,
+  cushion: 10_000n,
+  deposit: 270_000n,
+};
 export type Preferences = typeof defaultPaydays;
 export type PaydayRecord = { key: string; date: string; amount?: bigint };
 export interface Funding {
@@ -52,8 +58,6 @@ export function payCalendar(funding: Funding, through: string) {
   return slots.sort((a, b) => a.date.localeCompare(b.date));
 }
 
-const projectedDepositCents = 270_000n;
-
 export interface ProjectedPayday extends PaydayRecord {
   until: string;
   bills: bigint;
@@ -69,6 +73,7 @@ export function projectPaydays(
   events: { date: string; amount: bigint }[],
   balance: bigint,
   today: string,
+  depositCents: bigint,
 ): ProjectedPayday[] {
   const projections: ProjectedPayday[] = [];
   let running = balance;
@@ -90,7 +95,7 @@ export function projectPaydays(
       if (running < lowest) lowest = running;
     }
     const late = slot.date < today;
-    const projectedAmount = late ? 0n : projectedDepositCents;
+    const projectedAmount = late ? 0n : depositCents;
     running += projectedAmount;
     projections.push({
       ...slot,

@@ -3,7 +3,7 @@ import { mutation, query, type QueryCtx, type MutationCtx } from "./_generated/s
 import type { Doc } from "./_generated/dataModel";
 import { requireHouseholdMember, requireHouseholdDoc } from "./lib/household_access";
 import { assertNotFutureLocalDate } from "./lib/local_date_validation";
-import { defaultPaydays, paydayDate } from "../shared/utils/paydays";
+import { defaultPaydays, paydayDate, type Preferences } from "../shared/utils/paydays";
 import { transactionFields, paydayFields, paydaySettings, planFields } from "./lib/bill_fields";
 import schema from "./schema";
 import { getEffectiveTimeZone } from "../shared/utils/household-time-zone";
@@ -32,6 +32,9 @@ async function accountFor(ctx: QueryCtx) {
     .withIndex("by_household", (q) => q.eq("householdId", household._id))
     .unique();
   return { account, household };
+}
+function preferencesFor(account: Doc<"billAccounts">): Preferences {
+  return { ...defaultPaydays, ...account.preferences };
 }
 function localToday(household: Doc<"households">, now = Date.now()) {
   return getLocalDateKey(now, getEffectiveTimeZone(household, now));
@@ -154,7 +157,7 @@ export const view = query({
     });
     const creationTime = Math.floor(account._creationTime);
     const funding = {
-      preferences: account.preferences ?? defaultPaydays,
+      preferences: preferencesFor(account),
       since: getLocalDateKey(creationTime, getEffectiveTimeZone(household, creationTime)),
       records: days.map(({ key, date, amount }) => ({ key, date, amount })),
     };
@@ -364,7 +367,7 @@ export const preferences = mutation({
   returns: v.null(),
   handler: async (ctx, { settings }) => {
     const { account } = await accountFor(ctx);
-    const { first, second, cushion } = settings;
+    const { first, second, cushion, deposit } = settings;
     if (
       !account ||
       !Number.isInteger(first) ||
@@ -373,7 +376,8 @@ export const preferences = mutation({
       first > 20 ||
       second < 25 ||
       second > 31 ||
-      cushion < 0n
+      cushion < 0n ||
+      deposit <= 0n
     )
       throw Error("Invalid payday settings");
     await ctx.db.patch("billAccounts", account._id, { preferences: settings });
@@ -393,7 +397,7 @@ export const updatePayday = mutation({
       .query("billPaydays")
       .withIndex("by_household_and_key", (q) => q.eq("householdId", householdId).eq("key", key))
       .unique();
-    const scheduled = record?.date ?? paydayDate(key, account.preferences ?? defaultPaydays);
+    const scheduled = record?.date ?? paydayDate(key, preferencesFor(account));
     if (record?.amount !== undefined || expected !== scheduled) throw Error("Payday changed");
     if (amount !== undefined) {
       const now = Date.now();

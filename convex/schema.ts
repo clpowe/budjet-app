@@ -1,7 +1,12 @@
 import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
 
-import { scheduledFields, activityFields, paydayFields, paydaySettings } from "./lib/bill_fields";
+import {
+  scheduledFields,
+  activityFields,
+  paydayFields,
+  storedPaydaySettings,
+} from "./lib/bill_fields";
 
 export default defineSchema({
   billPaydays: defineTable({ householdId: v.id("households"), ...paydayFields }).index(
@@ -11,7 +16,7 @@ export default defineSchema({
   billAccounts: defineTable({
     householdId: v.id("households"),
     balance: v.int64(),
-    preferences: v.optional(paydaySettings),
+    preferences: v.optional(storedPaydaySettings),
   }).index("by_household", ["householdId"]),
   billPlans: defineTable({ householdId: v.id("households"), ...scheduledFields }).index(
     "by_household",

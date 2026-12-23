@@ -14,6 +14,7 @@ const mode = ref<"settings" | "confirm" | "move">("settings");
 const slot = shallowRef<ProjectedPayday>();
 const date = ref("");
 const amount = ref("");
+const deposit = ref("");
 const settings = ref({ ...props.settings });
 const { busy, error, run } = useGuardedAction();
 
@@ -34,6 +35,7 @@ function open(action: typeof mode.value, item?: ProjectedPayday) {
   slot.value = item;
   settings.value = { ...props.settings };
   amount.value = action === "settings" ? formatSignedFixedInput(props.settings.cushion) : "";
+  deposit.value = formatSignedFixedInput(props.settings.deposit);
   date.value = action === "move" && item ? item.date : props.today;
   error.value = "";
   sheet.value?.open();
@@ -54,17 +56,21 @@ async function save() {
   await run(
     true,
     async () => {
-      const readDollars = () => parseCurrencyInput(amount.value, { allowNegative: false });
+      const readDollars = (raw: string) => parseCurrencyInput(raw, { allowNegative: false });
       if (mode.value === "settings") {
         await client.mutation(api.bills.preferences, {
-          settings: { ...settings.value, cushion: readDollars() },
+          settings: {
+            ...settings.value,
+            cushion: readDollars(amount.value),
+            deposit: readDollars(deposit.value),
+          },
         });
       } else if (slot.value) {
         await client.mutation(api.bills.updatePayday, {
           key: slot.value.key,
           expected: slot.value.date,
           date: date.value,
-          amount: mode.value === "confirm" ? readDollars() : undefined,
+          amount: mode.value === "confirm" ? readDollars(amount.value) : undefined,
         });
       }
       sheet.value?.close();
@@ -101,6 +107,15 @@ async function save() {
             </select>
           </label>
         </div>
+        <label class="c-field">
+          <span>Expected deposit per payday ($)</span>
+          <input
+            v-model="deposit"
+            inputmode="decimal"
+            required
+            class="payday-editor__amount u-tabular"
+          />
+        </label>
         <label class="c-field">
           <span>Minimum balance ($)</span>
           <input
