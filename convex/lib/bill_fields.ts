@@ -48,6 +48,11 @@ export const scheduledFields = {
   origin: v.optional(originSchedule),
   /** The series a restored occurrence belongs to, so its identity is kept. */
   seriesId: v.optional(v.id("billPlans")),
+  /**
+   * Slots above `slot` already resolved, ascending. `slot` stays the oldest one owed,
+   * so these never exceed the reach of the series.
+   */
+  resolvedSlots: v.optional(v.array(v.number())),
   /** A finished or cancelled series is kept so history and undo keep its ID. */
   closed: v.optional(v.boolean()),
 };
@@ -65,6 +70,8 @@ export const actionType = v.union(
   v.literal("edit"),
   v.literal("payment"),
   v.literal("skip"),
+  /** Resolved with no balance impact: the recorded balance already includes it. */
+  v.literal("reflected"),
   v.literal("cancel"),
   v.literal("balance_correction"),
   v.literal("pending_post"),
@@ -99,4 +106,6 @@ export const activityFields = {
   pendingId: v.optional(v.id("billPending")),
   /** The series as it stood before this action. */
   snapshot: v.optional(v.object(scheduledFields)),
+  /** The resolved occurrence exactly as it stood, so undo can restore it. */
+  occurrence: v.optional(v.object(factFields)),
 };

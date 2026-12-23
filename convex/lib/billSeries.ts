@@ -1,38 +1,18 @@
 import type { Doc } from "../_generated/dataModel";
 import type { QueryCtx } from "../_generated/server";
 import { nextBill, type Schedule } from "../../shared/utils/bills";
+import {
+  MAX_SLOT_OFFSET,
+  occurrencesFrom,
+  scheduleFacts as factsOf,
+} from "../../shared/utils/bill-occurrences";
 import { rolloutFor } from "./billWrite";
 
-/** Bounds how far ahead of the oldest unresolved occurrence an edit can reach. */
-export const MAX_SLOT_OFFSET = 600;
+export { factsOf, MAX_SLOT_OFFSET, occurrencesFrom };
+
 export const MAX_EXCEPTIONS = 200;
 
 export type Exception = Doc<"billExceptions">;
-
-/** Strips ownership and state so only the schedule facts remain. */
-export function factsOf(plan: Doc<"billPlans">): Schedule {
-  const {
-    _id,
-    _creationTime,
-    householdId: _householdId,
-    revision: _revision,
-    slot: _slot,
-    originalDate: _originalDate,
-    origin: _origin,
-    seriesId: _seriesId,
-    closed: _closed,
-    ...facts
-  } = plan;
-  return facts;
-}
-
-/** The recurrence the oldest unresolved slot and those after it were first scheduled on. */
-function originOf(plan: Doc<"billPlans">): Schedule {
-  const facts = factsOf(plan);
-  if (plan.origin) return { ...facts, ...plan.origin };
-  const date = plan.originalDate;
-  return date === undefined ? facts : { ...facts, date, month: date.slice(0, 7) || facts.month };
-}
 
 /**
  * The stored fields that keep original dates once `saved` has moved off `origin`.
@@ -62,33 +42,6 @@ export async function exceptionsFor(ctx: QueryCtx, plan: Doc<"billPlans">) {
     .take(MAX_EXCEPTIONS + 1);
   if (rows.length > MAX_EXCEPTIONS) throw Error("Too many exceptions");
   return rows;
-}
-
-/**
- * Unresolved occurrences, oldest first, up to `MAX_SLOT_OFFSET` past the oldest.
- * `series` is what the schedule says for the slot, `effective` applies its "this
- * only" override, and `originalDate` is where the slot was first scheduled, which
- * neither kind of edit moves. `origin` is that first schedule at the slot, or null
- * for slots it never reached.
- */
-export function* occurrencesFrom(plan: Doc<"billPlans">, exceptions: readonly Exception[]) {
-  const cursor = plan.slot ?? 0;
-  const find = (at: number, kind: Exception["kind"]) =>
-    exceptions.find((row) => row.slot === at && row.kind === kind);
-  let series: Schedule = factsOf(plan);
-  let origin: Schedule | null = originOf(plan);
-  for (let slot = cursor; slot - cursor <= MAX_SLOT_OFFSET; slot++) {
-    if (slot > cursor) {
-      const next = find(slot, "following")?.facts ?? nextBill(series);
-      if (!next) return;
-      series = next;
-      // Walked beside the series, so no later edit moves it.
-      origin = origin && nextBill(origin);
-    }
-    const override = find(slot, "this");
-    const originalDate = origin ? origin.date : series.date;
-    yield { slot, series, effective: override?.facts ?? series, origin, originalDate, override };
-  }
 }
 
 export function occurrenceAt(
@@ -122,6 +75,7 @@ export type Covered = {
   dueDate: string;
   name: string;
   amount: bigint;
+  facts: Schedule;
 };
 
 /** Undated bills are only known to the month. */
@@ -220,7 +174,7 @@ export async function baselineFor(
   return baseline;
 }
 
-/** A released payment covers nothing; a held or posted one does. */
+/** A released or removed payment covers nothing; a held or posted one does. */
 async function paymentStands(ctx: QueryCtx, item: Item) {
   const id = ctx.db.normalizeId("billPending", item.sourceId);
   if (!id) return false;
@@ -231,7 +185,12 @@ async function paymentStands(ctx: QueryCtx, item: Item) {
       q.eq("householdId", item.householdId).eq("pendingId", id).eq("actionType", "pending_post"),
     )
     .first();
-  return posted !== null;
+  if (!posted) return false;
+  const state = await ctx.db
+    .query("billEntryState")
+    .withIndex("by_activityId", (q) => q.eq("activityId", posted._id))
+    .unique();
+  return !state?.removed;
 }
 
 /**
@@ -267,6 +226,7 @@ export async function effectivePlan(ctx: QueryCtx, baseline: Baseline, plan: Doc
       dueDate,
       name,
       amount,
+      facts: override?.facts ?? series,
     });
     const next = followingFacts(exceptions, slot + 1) ?? nextBill(series);
     if (!next) return null;
@@ -280,6 +240,7 @@ export async function effectivePlan(ctx: QueryCtx, baseline: Baseline, plan: Doc
         ...series,
         ...(at && originFieldsFor(at.origin, series)),
         ...(plan.seriesId && { seriesId: plan.seriesId }),
+        ...(plan.resolvedSlots && { resolvedSlots: plan.resolvedSlots }),
         _id: plan._id,
         _creationTime: plan._creationTime,
         householdId: plan.householdId,

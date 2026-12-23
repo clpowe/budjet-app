@@ -30,7 +30,15 @@ import {
   occurrencesFrom,
   originFieldsFor,
   type Baseline,
+  type Exception,
 } from "./lib/billSeries";
+import {
+  occurrenceDates,
+  scheduleFacts,
+  unresolvedOccurrences,
+  type SeriesException,
+  type SeriesPlan,
+} from "../shared/utils/bill-occurrences";
 import schema from "./schema";
 import { getEffectiveTimeZone } from "../shared/utils/household-time-zone";
 import { getLocalDateKey, addLocalDays } from "../shared/utils/local-date";
@@ -43,6 +51,10 @@ const MAX_PENDING_ENTRIES = 500;
 const MAX_PAYDAYS = 2400;
 const MAX_REVIEW_PER_SERIES = 120;
 const MAX_REVIEW_ITEMS = 1000;
+const MAX_BATCH = 50;
+const MAX_OBLIGATION_PLANS = 1000;
+const DEFAULT_OBLIGATION_PAGE = 200;
+const MAX_OBLIGATION_PAGE = 500;
 
 const planValidator = schema.tables.billPlans.validator.extend({
   _id: v.id("billPlans"),
@@ -403,10 +415,10 @@ export const checkpointReview = query({
       const due = [];
       let cut = false;
       for (const occurrence of occurrencesFrom(plan, exceptions)) {
-        const { slot, series, effective, originalDate } = occurrence;
+        const { slot, series, effective, originalDate, resolved } = occurrence;
         // Past the last override the schedule only moves forward.
         if (slot > lastException && !isDue(series)) break;
-        if (effective.amount < 0n && isDue(effective)) {
+        if (!resolved && effective.amount < 0n && isDue(effective)) {
           const { name, date, month: dueMonth, amount } = effective;
           if (due.length === MAX_REVIEW_PER_SERIES) cut = true;
           else due.push({ slot, name, originalDate, date, month: dueMonth, amount });
@@ -673,7 +685,7 @@ async function createSeries(
     });
   }
   const { name, notes, date, amount } = first;
-  const occurrence = { planId, slot: 0, originalDate: date, dueDate: date };
+  const occurrence = { planId, slot: 0, originalDate: date, dueDate: date, occurrence: first };
   if (action.posted)
     await post(
       ctx,
@@ -704,6 +716,16 @@ function snapshotOf(plan: Doc<"billPlans">) {
   return { ...fields, slot: plan.slot ?? 0 };
 }
 
+/** When the schedule puts a slot, ignoring "this only" moves. */
+function scheduledOn(plan: SeriesPlan, exceptions: readonly SeriesException[], slot: number) {
+  for (const occurrence of occurrencesFrom(plan, exceptions))
+    if (occurrence.slot === slot) {
+      const { date, month, period } = occurrence.series;
+      return date || `${month}-${period ?? 1}`;
+    }
+  return null;
+}
+
 async function editSeries(
   ctx: MutationCtx,
   write: BillWrite,
@@ -711,6 +733,9 @@ async function editSeries(
   action: Extract<ChangeAction, { type: "save" }>,
 ) {
   if (action.posted) throw Error("Confirm separately");
+  // Recurring again, it would list the same occurrences as the series it came from.
+  if (plan.seriesId && action.plan.frequency !== "Never")
+    throw Error("A restored bill stays a one-off. Add a new bill to repeat it");
   const today = localToday(write.household, write.now);
   const cursor = plan.slot ?? 0;
   const scope = action.scope ?? "following";
@@ -718,6 +743,23 @@ async function editSeries(
   const exceptions = await exceptionsFor(ctx, plan);
   const target = occurrenceAt(plan, exceptions, slot);
   if (!target) throw Error("Occurrence not found");
+  if (scope === "this" && target.resolved) throw Error("Occurrence already resolved");
+  // Resolved slots keep their index, so an edit that moves one would hide a different
+  // date. Judged on the whole schedule: replacing `from` also drops later splits.
+  const assertKeepsResolved = (from: number, saved: Schedule) => {
+    const kept = exceptions.filter((row) => row.slot < from);
+    const after = from === cursor ? { ...saved, slot: cursor } : plan;
+    const rows =
+      from === cursor ? kept : [...kept, { slot: from, kind: "following" as const, facts: saved }];
+    for (const resolved of plan.resolvedSlots ?? [])
+      if (
+        resolved >= from &&
+        scheduledOn(plan, exceptions, resolved) !== scheduledOn(after, rows, resolved)
+      )
+        throw Error(
+          "A later bill is already resolved and this change would move it. Change the schedule from the bill after it",
+        );
+  };
   const householdId = plan.householdId;
   const oldest = occurrenceAt(plan, exceptions, cursor)!;
   const cursorOriginal = oldest.originalDate;
@@ -782,6 +824,7 @@ async function editSeries(
       } else if (slot !== cursor) throw Error("Change the date from the oldest unpaid bill");
     }
     saved = schedule(next, today, base, keepDate);
+    assertKeepsResolved(from, saved);
     // Overrides of unresolved slots are superseded. Resolved slots sit below the cursor.
     for (const row of exceptions)
       if (row.slot >= from) await ctx.db.delete("billExceptions", row._id);
@@ -793,6 +836,7 @@ async function editSeries(
         slot: cursor,
         ...originFieldsFor(oldest.origin, saved),
         ...(plan.seriesId && { seriesId: plan.seriesId }),
+        ...(plan.resolvedSlots && { resolvedSlots: plan.resolvedSlots }),
       });
     else {
       assertRoom(exceptions.filter((row) => row.slot < from).length);
@@ -849,6 +893,7 @@ async function resolveSeries(
     slot: cursor,
     originalDate,
     dueDate: effective.date,
+    occurrence: effective,
     snapshot: snapshotOf(plan),
   };
   if (action.type === "confirm") {
@@ -876,19 +921,54 @@ async function resolveSeries(
       { actionType: action.type, impact: 0n, faceAmount: effective.amount, ...audit },
     );
   }
-  const next = action.type === "cancel" ? null : occurrenceAt(plan, exceptions, cursor + 1);
-  if (next) {
-    const following = exceptions.find((row) => row.kind === "following" && row.slot === cursor + 1);
-    if (following) await ctx.db.delete("billExceptions", following._id);
-    await ctx.db.replace("billPlans", plan._id, {
-      ...next.series,
-      householdId: plan.householdId,
-      revision: plan.revision + 1,
-      slot: cursor + 1,
-      ...originFieldsFor(next.origin, next.series),
-      ...(plan.seriesId && { seriesId: plan.seriesId }),
-    });
-  } else await ctx.db.patch("billPlans", plan._id, { closed: true, revision: plan.revision + 1 });
+  await resolveSlots(ctx, plan, exceptions, [cursor], action.type === "cancel");
+}
+
+/**
+ * Marks slots resolved and moves the series to the oldest occurrence still owed.
+ * Callers keep every slot below `cursor + MAX_SLOT_OFFSET`, so running out of
+ * occurrences here means the series has ended.
+ */
+async function resolveSlots(
+  ctx: MutationCtx,
+  plan: Doc<"billPlans">,
+  exceptions: Exception[],
+  slots: number[],
+  cancel = false,
+) {
+  const cursor = plan.slot ?? 0;
+  const done = new Set([...(plan.resolvedSlots ?? []), ...slots]);
+  const revision = plan.revision + 1;
+  let next;
+  if (!cancel)
+    for (const occurrence of occurrencesFrom(plan, exceptions))
+      if (!done.has(occurrence.slot)) {
+        next = occurrence;
+        break;
+      }
+  if (!next) {
+    await ctx.db.patch("billPlans", plan._id, { closed: true, revision });
+    return;
+  }
+  const ahead = [...done].filter((slot) => slot > next.slot).sort((a, b) => a - b);
+  const resolvedSlots = ahead.length ? ahead : undefined;
+  // Patched while the oldest stays owed, which keeps its original schedule untouched.
+  if (next.slot === cursor) {
+    await ctx.db.patch("billPlans", plan._id, { resolvedSlots, revision });
+    return;
+  }
+  for (const row of exceptions)
+    if (row.kind === "following" && row.slot > cursor && row.slot <= next.slot)
+      await ctx.db.delete("billExceptions", row._id);
+  await ctx.db.replace("billPlans", plan._id, {
+    ...next.series,
+    householdId: plan.householdId,
+    revision,
+    slot: next.slot,
+    ...originFieldsFor(next.origin, next.series),
+    ...(plan.seriesId && { seriesId: plan.seriesId }),
+    ...(resolvedSlots && { resolvedSlots }),
+  });
 }
 
 /**
@@ -924,6 +1004,7 @@ async function adoptReviewed(
         originalDate: occurrence.originalDate,
         dueDate: occurrence.dueDate,
         pendingId: occurrence.pendingId,
+        occurrence: occurrence.facts,
       },
     );
 }
@@ -933,34 +1014,103 @@ async function adoptReviewed(
  * every covered occurrence has its own record and the others stay accounted for.
  * Must run while the released payment is still pending.
  */
-async function adoptCovering(ctx: MutationCtx, write: BillWrite, item: Doc<"billPending">) {
+async function adoptCovering(ctx: MutationCtx, write: BillWrite, pendingId: Id<"billPending">) {
   const baseline = await baselineFor(ctx, write.household);
   if (!baseline) return;
   for (const [sourceId, matches] of baseline.covered) {
-    if (!matches.some((row) => row.item.sourceId === item._id)) continue;
+    if (!matches.some((row) => row.item.sourceId === pendingId)) continue;
     const id = ctx.db.normalizeId("billPlans", sourceId);
     const plan = id && (await ctx.db.get("billPlans", id));
     if (!plan || plan.closed) continue;
     const reviewed = await effectivePlan(ctx, baseline, plan);
     // A lone covering payment needs no record: without it the series still owes that date.
     const covered = reviewed?.covered ?? [];
-    if (covered.length > 1 && covered.some((row) => row.pendingId === item._id))
+    if (covered.length > 1 && covered.some((row) => row.pendingId === pendingId))
       await adoptReviewed(ctx, write, reviewed!);
   }
 }
 
-/** A released payment owes its occurrence again, after the series has already moved past it. */
-async function restoreCovered(ctx: MutationCtx, write: BillWrite, item: Doc<"billPending">) {
-  // Found by the payment, not date: the marker is dated when the series was adopted,
-  // which can be before the pending entry's own date.
-  const marker = await ctx.db
+/**
+ * The record of the occurrence a payment covered, once the series has been adopted.
+ * Found by the payment, not date: the marker is dated when the series was adopted,
+ * which can be before the pending entry's own date.
+ */
+async function coveredMarker(
+  ctx: QueryCtx,
+  household: Doc<"households">,
+  pendingId: Id<"billPending">,
+) {
+  return await ctx.db
     .query("billActivity")
     .withIndex("by_householdId_and_pendingId_and_actionType", (q) =>
-      q.eq("householdId", item.householdId).eq("pendingId", item._id).eq("actionType", "payment"),
+      q.eq("householdId", household._id).eq("pendingId", pendingId).eq("actionType", "payment"),
     )
     .first();
+}
+
+/**
+ * The occurrence a posted pending payment accounts for, adopted or not. Null when
+ * it covers none, or the bill was since resolved some other way.
+ */
+async function coveredOccurrence(
+  ctx: QueryCtx,
+  household: Doc<"households">,
+  pendingId: Id<"billPending">,
+) {
+  const marker = await coveredMarker(ctx, household, pendingId);
+  if (marker) {
+    const { planId, slot, name, faceAmount: amount } = marker;
+    if (!planId || slot === undefined || amount === undefined) return null;
+    const date = marker.dueDate ?? marker.originalDate ?? "";
+    return {
+      planId,
+      slot,
+      originalDate: marker.originalDate ?? date,
+      occurrence: marker.occurrence ?? {
+        name,
+        notes: "",
+        amount,
+        date,
+        payday: false,
+        month: date.slice(0, 7),
+        anchor: Number(date.slice(-2)) || 1,
+        frequency: "Never" as const,
+      },
+    };
+  }
+  const baseline = await baselineFor(ctx, household);
+  for (const [sourceId, matches] of baseline?.covered ?? []) {
+    const match = matches.find((row) => row.item.sourceId === pendingId);
+    if (!match) continue;
+    const id = ctx.db.normalizeId("billPlans", sourceId);
+    const plan = id && (await ctx.db.get("billPlans", id));
+    if (!plan || plan.closed || plan.resolvedSlots?.includes(match.slot)) return null;
+    const found = occurrenceAt(plan, await exceptionsFor(ctx, plan), match.slot);
+    if (!found) return null;
+    return {
+      planId: plan.seriesId ?? plan._id,
+      slot: match.slot,
+      originalDate: found.originalDate,
+      occurrence: found.effective,
+    };
+  }
+  return null;
+}
+
+/**
+ * Owes a covered occurrence again. Must run while the payment still stands, so
+ * the other payments covering the series keep their own occurrences.
+ */
+async function releaseCovered(ctx: MutationCtx, write: BillWrite, pendingId: Id<"billPending">) {
+  await adoptCovering(ctx, write, pendingId);
+  await restoreCovered(ctx, write, pendingId);
+}
+
+/** A released payment owes its occurrence again, after the series has already moved past it. */
+async function restoreCovered(ctx: MutationCtx, write: BillWrite, pendingId: Id<"billPending">) {
+  const marker = await coveredMarker(ctx, write.household, pendingId);
   if (!marker) {
-    await assertNothingCovered(ctx, write, item);
+    await assertNothingCovered(ctx, write, pendingId);
     return;
   }
   if (marker.faceAmount === undefined || marker.slot === undefined)
@@ -968,14 +1118,16 @@ async function restoreCovered(ctx: MutationCtx, write: BillWrite, item: Doc<"bil
   const date = marker.dueDate ?? marker.originalDate ?? "";
   await ctx.db.insert("billPlans", {
     householdId: write.household._id,
-    name: marker.name,
-    notes: "",
-    amount: marker.faceAmount,
-    date,
+    ...(marker.occurrence ?? {
+      name: marker.name,
+      notes: "",
+      amount: marker.faceAmount,
+      date,
+      payday: false,
+      month: (date || marker.date).slice(0, 7),
+      anchor: Number(date.slice(-2)) || 1,
+    }),
     frequency: "Never",
-    payday: false,
-    month: (date || marker.date).slice(0, 7),
-    anchor: Number(date.slice(-2)) || 1,
     revision: 0,
     // The same occurrence of the same series, owed again.
     seriesId: marker.planId,
@@ -989,10 +1141,10 @@ async function restoreCovered(ctx: MutationCtx, write: BillWrite, item: Doc<"bil
  * Without a marker, releasing is safe only while the series has not moved past the
  * occurrence the payment covered. Otherwise the debt would silently disappear.
  */
-async function assertNothingCovered(ctx: QueryCtx, write: BillWrite, item: Doc<"billPending">) {
+async function assertNothingCovered(ctx: QueryCtx, write: BillWrite, pendingId: Id<"billPending">) {
   const baseline = await baselineFor(ctx, write.household);
   for (const [sourceId, matches] of baseline?.covered ?? []) {
-    const match = matches.find((row) => row.item.sourceId === item._id);
+    const match = matches.find((row) => row.item.sourceId === pendingId);
     if (!match) continue;
     const id = ctx.db.normalizeId("billPlans", sourceId);
     const plan = id && (await ctx.db.get("billPlans", id));
@@ -1090,8 +1242,7 @@ export const settlePending = mutation({
       await ctx.db.patch("billAccounts", account._id, { balance });
       // A release never reached the posted ledger, so only the protected writer records it.
       if (write.active) {
-        await adoptCovering(ctx, write, item);
-        await restoreCovered(ctx, write, item);
+        await releaseCovered(ctx, write, item._id);
         await appendActivity(
           ctx,
           write,
@@ -1328,6 +1479,28 @@ export const revisePosted = mutation({
     const delta = (changes?.amount ?? 0n) - current.amount;
     // Imported payments already counted in the opening balance are informational.
     const impact = item.included ? 0n : delta;
+
+    // Removing a posted hold owes the bill it covered again.
+    const removing = !changes && write.active;
+    const { pendingId } = item;
+    const covered =
+      removing && item.actionType === "pending_post" && pendingId
+        ? await coveredOccurrence(ctx, household, pendingId)
+        : null;
+    const paysOccurrence =
+      covered !== null ||
+      (item.actionType === "payment" && item.planId !== undefined && item.slot !== undefined);
+    // Across a balance correction only undo can ask whether to keep the balance.
+    if (
+      removing &&
+      impact &&
+      paysOccurrence &&
+      (await laterCheckpoint(ctx, household, item.accountVersion))
+    )
+      throw Error(
+        "The balance was corrected after this payment. Undo it and choose whether to keep the current balance",
+      );
+    if (covered) await releaseCovered(ctx, write, pendingId!);
     const balance = account.balance + impact;
     if (BigInt.asIntN(64, balance) !== balance) throw Error("Balance out of range");
     if (impact) await ctx.db.patch("billAccounts", account._id, { balance });
@@ -1348,6 +1521,7 @@ export const revisePosted = mutation({
         amount,
         revision: revision + 1,
         removed: !next,
+        ...(covered && { reopened: true }),
       };
       if (state) await ctx.db.replace("billEntryState", state._id, fields);
       else await ctx.db.insert("billEntryState", fields);
@@ -1360,12 +1534,485 @@ export const revisePosted = mutation({
           impact,
           faceAmount: next ? amount : 0n,
           originalId: id,
-          planId: item.planId,
-          slot: item.slot,
-          originalDate: item.originalDate,
+          planId: covered?.planId ?? item.planId,
+          slot: covered?.slot ?? item.slot,
+          originalDate: covered?.originalDate ?? item.originalDate,
         },
       );
     }
+    await finishWrite(ctx, write, account._id);
+    return null;
+  },
+});
+
+/** Obligation reads and undo previews exist only for reviewed households. */
+async function protectedReads(ctx: QueryCtx, household: Doc<"households">) {
+  const status = (await rolloutFor(ctx, household))?.status;
+  return status === "active" || status === "paused";
+}
+
+const obligationCursor = v.object({
+  date: v.string(),
+  seriesId: v.id("billPlans"),
+  slot: v.number(),
+  planId: v.id("billPlans"),
+});
+const byAge = (a: Infer<typeof obligationCursor>, b: Infer<typeof obligationCursor>) =>
+  a.date.localeCompare(b.date) ||
+  a.seriesId.localeCompare(b.seriesId) ||
+  a.slot - b.slot ||
+  a.planId.localeCompare(b.planId);
+
+/**
+ * Overdue bills, oldest first, independent of any forecast horizon. `incomplete`
+ * is true whenever something owed is not in `items`: pass `next` as `after` for
+ * the rest. A null `next` with `incomplete` means a series is longer than can be
+ * read; resolving its oldest bills brings the others into reach.
+ */
+export const obligations = query({
+  args: {
+    today: v.string(),
+    after: v.optional(obligationCursor),
+    limit: v.optional(v.number()),
+  },
+  returns: v.union(
+    v.null(),
+    v.object({
+      items: v.array(
+        v.object({
+          planId: v.id("billPlans"),
+          seriesId: v.id("billPlans"),
+          slot: v.number(),
+          revision: v.number(),
+          originalDate: v.string(),
+          date: v.string(),
+          name: v.string(),
+          /** Positive cents owed. */
+          amount: v.int64(),
+        }),
+      ),
+      incomplete: v.boolean(),
+      next: v.union(v.null(), obligationCursor),
+      accountVersion: v.number(),
+    }),
+  ),
+  handler: async (ctx, { today, after, limit }) => {
+    checkDate(today);
+    const { household, account } = await accountFor(ctx);
+    if (!account || !(await protectedReads(ctx, household))) return null;
+    const size = limit ?? DEFAULT_OBLIGATION_PAGE;
+    if (!Number.isInteger(size) || size < 1 || size > MAX_OBLIGATION_PAGE)
+      throw Error("Invalid page size");
+    const baseline = await baselineFor(ctx, household);
+    const funding = await fundingFor(ctx, household, account, baseline);
+    const plans = await ctx.db
+      .query("billPlans")
+      .withIndex("by_household_and_closed", (q) =>
+        q.eq("householdId", household._id).eq("closed", undefined),
+      )
+      .take(MAX_OBLIGATION_PLANS + 1);
+    let truncated = plans.length > MAX_OBLIGATION_PLANS;
+    const owed = [];
+    for (const stored of plans.slice(0, MAX_OBLIGATION_PLANS)) {
+      const plan = baseline ? (await effectivePlan(ctx, baseline, stored))?.plan : stored;
+      if (!plan) continue;
+      const exceptions = await exceptionsFor(ctx, plan);
+      const found = unresolvedOccurrences(plan, exceptions, today, funding);
+      truncated ||= found.truncated;
+      for (const { slot, originalDate, date, facts } of found.items)
+        if (facts.amount < 0n)
+          owed.push({
+            planId: plan._id,
+            seriesId: plan.seriesId ?? plan._id,
+            slot,
+            revision: plan.revision,
+            originalDate,
+            date,
+            name: facts.name,
+            amount: -facts.amount,
+          });
+    }
+    owed.sort(byAge);
+    const rest = after ? owed.filter((item) => byAge(item, after) > 0) : owed;
+    const items = rest.slice(0, size);
+    const last = rest.length > size ? items[items.length - 1]! : null;
+    return {
+      items,
+      incomplete: truncated || last !== null,
+      next: last && {
+        date: last.date,
+        seriesId: last.seriesId,
+        slot: last.slot,
+        planId: last.planId,
+      },
+      accountVersion: account.version ?? 0,
+    };
+  },
+});
+
+const occurrenceRef = v.object({ planId: v.id("billPlans"), slot: v.number() });
+
+/**
+ * Resolves up to `MAX_BATCH` bills in one transaction, each with its own activity
+ * row sharing the request ID. If any item changed, nothing is written and the
+ * changed ones are returned.
+ */
+export const resolveObligations = mutation({
+  args: {
+    protect: protection,
+    items: v.array(occurrenceRef.extend({ revision: v.number() })),
+    action: v.union(v.literal("paid"), v.literal("reflected"), v.literal("skip")),
+  },
+  returns: v.object({
+    status: v.union(v.literal("resolved"), v.literal("conflict")),
+    conflicts: v.array(occurrenceRef),
+  }),
+  handler: async (ctx, { protect, items, action }) => {
+    const { account, household, user } = await accountFor(ctx);
+    if (!account) throw Error("Account not found");
+    const selected = new Set(items.map((item) => `${item.planId}/${item.slot}`));
+    if (!items.length || items.length > MAX_BATCH || selected.size !== items.length)
+      throw Error("Invalid selection");
+    // A retry must not be judged against the state its own first attempt produced.
+    const earlier = await ctx.db
+      .query("billRequests")
+      .withIndex("by_householdId_and_requestId", (q) =>
+        q.eq("householdId", household._id).eq("requestId", protect.requestId),
+      )
+      .unique();
+    const targets = [];
+    const conflicts: Infer<typeof occurrenceRef>[] = [];
+    if (!earlier) {
+      const baseline = await baselineFor(ctx, household);
+      for (const planId of new Set(items.map((item) => item.planId))) {
+        const stored = await requireHouseholdDoc(
+          ctx,
+          "billPlans",
+          planId,
+          household._id,
+          "Bill not found",
+        );
+        const reviewed =
+          baseline && !stored.closed ? await effectivePlan(ctx, baseline, stored) : null;
+        const plan = reviewed?.plan ?? stored;
+        const live = !stored.closed && (!baseline || reviewed !== null);
+        const exceptions = await exceptionsFor(ctx, plan);
+        const picked = [];
+        for (const item of items) {
+          if (item.planId !== planId) continue;
+          const occurrence =
+            live &&
+            item.revision === plan.revision &&
+            item.slot - (plan.slot ?? 0) < MAX_SLOT_OFFSET
+              ? occurrenceAt(plan, exceptions, item.slot)
+              : null;
+          if (!occurrence || occurrence.resolved || occurrence.effective.amount >= 0n)
+            conflicts.push({ planId, slot: item.slot });
+          else picked.push(occurrence);
+        }
+        targets.push({ plan, reviewed, exceptions, picked });
+      }
+      if (conflicts.length) return { status: "conflict" as const, conflicts };
+    }
+    const write = await beginWrite(ctx, {
+      household,
+      user,
+      account,
+      operation: "resolveObligations",
+      args: { items, action, protect },
+      protect,
+    });
+    if (!write) return { status: "resolved" as const, conflicts };
+    if (!write.active) throw Error("Bill review is not active");
+    const today = localToday(household, write.now);
+    let current = account;
+    for (const { plan, reviewed, exceptions, picked } of targets) {
+      if (reviewed?.changed) await adoptReviewed(ctx, write, reviewed);
+      for (const { slot, effective, originalDate } of picked) {
+        const entry = { name: effective.name, notes: effective.notes, date: today };
+        const audit = {
+          planId: plan.seriesId ?? plan._id,
+          slot,
+          originalDate,
+          dueDate: effective.date,
+          occurrence: effective,
+          faceAmount: effective.amount,
+        };
+        if (action === "paid") {
+          await post(
+            ctx,
+            write,
+            current,
+            { ...entry, amount: effective.amount },
+            { actionType: "payment", ...audit },
+          );
+          current = { ...current, balance: current.balance + effective.amount };
+        } else
+          await appendActivity(
+            ctx,
+            write,
+            { ...entry, amount: 0n, included: false, revision: 0 },
+            { actionType: action, impact: 0n, ...audit },
+          );
+      }
+      await resolveSlots(
+        ctx,
+        plan,
+        exceptions,
+        picked.map((occurrence) => occurrence.slot),
+      );
+    }
+    await finishWrite(ctx, write, account._id);
+    return { status: "resolved" as const, conflicts };
+  },
+});
+
+/** The latest balance correction still standing after `accountVersion`. */
+async function laterCheckpoint(ctx: QueryCtx, household: Doc<"households">, accountVersion = 0) {
+  for await (const row of ctx.db
+    .query("billCheckpoints")
+    .withIndex("by_householdId_and_accountVersion", (q) =>
+      q.eq("householdId", household._id).gt("accountVersion", accountVersion),
+    )
+    .order("desc")) {
+    const revised = await entryState(ctx, row.activityId);
+    if (revised?.removed) continue;
+    return revised
+      ? { date: revised.date, balance: row.previous + revised.amount }
+      : { date: row.date, balance: row.balance };
+  }
+  return null;
+}
+
+/** What undoing a resolution would touch. Throws when the entry cannot be undone. */
+async function undoable(
+  ctx: QueryCtx,
+  household: Doc<"households">,
+  activityId: Id<"billActivity">,
+) {
+  const item = await requireHouseholdDoc(
+    ctx,
+    "billActivity",
+    activityId,
+    household._id,
+    "Transaction not found",
+  );
+  const { actionType, pendingId } = item;
+  // A posted hold is undone here. The record of what a pending entry covers is not:
+  // that is undone through the payment itself.
+  let target = null;
+  if (actionType === "pending_post" && pendingId)
+    target = await coveredOccurrence(ctx, household, pendingId);
+  else if (
+    (actionType === "payment" || actionType === "reflected" || actionType === "skip") &&
+    !pendingId
+  ) {
+    const { occurrence, planId, slot, originalDate } = item;
+    if (occurrence && planId && slot !== undefined)
+      target = { occurrence, planId, slot, originalDate };
+  }
+  const state = await entryState(ctx, activityId);
+  if (state?.reopened) throw Error("Already undone");
+  if (!target) throw Error("This entry cannot be undone");
+  // A removed transaction already gave its money back; only the occurrence is left.
+  const applied = state?.removed || item.included ? 0n : (state ?? item).amount;
+  const checkpoint = applied ? await laterCheckpoint(ctx, household, item.accountVersion) : null;
+  return { item, state, ...target, applied, checkpoint };
+}
+
+/** What places an undated bill: its period's payday, or where the household moved it. */
+async function fundingFor(
+  ctx: QueryCtx,
+  household: Doc<"households">,
+  account: Doc<"billAccounts">,
+  baseline: Baseline | null,
+) {
+  const days = await ctx.db
+    .query("billPaydays")
+    .withIndex("by_household_and_key", (q) => q.eq("householdId", household._id))
+    .take(MAX_PAYDAYS + 1);
+  if (days.length > MAX_PAYDAYS) throw Error("Too many paydays");
+  return {
+    preferences: preferencesFor(account),
+    records: await fundingRecords(ctx, baseline, days),
+  };
+}
+
+const undoOutcome = v.object({ impact: v.int64(), balance: v.int64() });
+
+export const undoPreview = query({
+  args: { activityId: v.id("billActivity") },
+  returns: v.union(
+    v.null(),
+    v.object({
+      accountVersion: v.number(),
+      balance: v.int64(),
+      /** Signed effect the entry still has on the recorded balance. */
+      applied: v.int64(),
+      /** The later balance correction that makes `choice` necessary. */
+      checkpoint: v.union(v.null(), v.object({ date: v.string(), balance: v.int64() })),
+      reverse: undoOutcome,
+      keep: v.union(v.null(), undoOutcome),
+      occurrence: v.object({
+        seriesId: v.id("billPlans"),
+        slot: v.number(),
+        originalDate: v.string(),
+        date: v.string(),
+        name: v.string(),
+        amount: v.int64(),
+      }),
+    }),
+  ),
+  handler: async (ctx, { activityId }) => {
+    const { household, account } = await accountFor(ctx);
+    if (!account || !(await protectedReads(ctx, household))) return null;
+    const { occurrence, planId, slot, originalDate, applied, checkpoint } = await undoable(
+      ctx,
+      household,
+      activityId,
+    );
+    const { balance } = account;
+    const { name, amount } = occurrence;
+    // An undated bill has no stored date: show the day it is due.
+    const funding = await fundingFor(ctx, household, account, await baselineFor(ctx, household));
+    const dates = occurrenceDates(originalDate ?? occurrence.date, occurrence, funding);
+    return {
+      accountVersion: account.version ?? 0,
+      balance,
+      applied,
+      checkpoint,
+      reverse: { impact: -applied, balance: balance - applied },
+      keep: checkpoint && { impact: 0n, balance },
+      occurrence: {
+        seriesId: planId,
+        slot,
+        originalDate: dates.originalDate,
+        date: dates.date,
+        name,
+        amount,
+      },
+    };
+  },
+});
+
+/**
+ * Unmarks a slot resolved ahead of the oldest one. Only while the series still
+ * says exactly what was resolved, so nothing about the occurrence changes.
+ */
+async function reopenInSeries(
+  ctx: MutationCtx,
+  household: Doc<"households">,
+  item: Doc<"billActivity">,
+) {
+  const { planId, slot, occurrence, originalDate } = item;
+  if (!planId || slot === undefined || !occurrence) return false;
+  const plan = await ctx.db.get("billPlans", planId);
+  if (!plan || plan.householdId !== household._id || plan.closed) return false;
+  if (!plan.resolvedSlots?.includes(slot)) return false;
+  const found = occurrenceAt(plan, await exceptionsFor(ctx, plan), slot);
+  if (!found || found.originalDate !== originalDate) return false;
+  const now = scheduleFacts(found.effective);
+  const then = scheduleFacts(occurrence);
+  const keys = new Set([...Object.keys(now), ...Object.keys(then)]) as Set<keyof Schedule>;
+  if ([...keys].some((key) => now[key] !== then[key])) return false;
+  const rest = plan.resolvedSlots.filter((resolved) => resolved !== slot);
+  await ctx.db.patch("billPlans", planId, {
+    resolvedSlots: rest.length ? rest : undefined,
+    revision: plan.revision + 1,
+  });
+  return true;
+}
+
+/**
+ * Appends a reversal and owes the occurrence again: in its own series when that is
+ * unchanged, else as a one-off carrying its series, slot and dates.
+ */
+export const undoObligation = mutation({
+  args: {
+    protect: protection,
+    activityId: v.id("billActivity"),
+    /** Required across a later balance correction. */
+    choice: v.optional(v.union(v.literal("keep"), v.literal("reverse"))),
+  },
+  returns: v.null(),
+  handler: async (ctx, { protect, ...args }) => {
+    const { activityId, choice } = args;
+    const { account, household, user } = await accountFor(ctx);
+    if (!account) throw Error("Account not found");
+    const write = await beginWrite(ctx, {
+      household,
+      user,
+      account,
+      operation: "undoObligation",
+      args: { ...args, protect },
+      protect,
+    });
+    if (!write) return null;
+    if (!write.active) throw Error("Bill review is not active");
+    const { item, state, occurrence, planId, slot, originalDate, applied, checkpoint } =
+      await undoable(ctx, household, activityId);
+    if (checkpoint && !choice) throw Error("Choose whether to keep the current balance");
+    if (choice === "keep" && !checkpoint) throw Error("No later balance correction to keep");
+    const impact = choice === "keep" ? 0n : -applied;
+    const balance = account.balance + impact;
+    if (BigInt.asIntN(64, balance) !== balance) throw Error("Balance out of range");
+    if (impact) await ctx.db.patch("billAccounts", account._id, { balance });
+
+    // While the hold still stands as paid, so other covered bills are kept.
+    if (item.pendingId) await releaseCovered(ctx, write, item.pendingId);
+
+    const { name, notes, date, amount, revision } = state ?? item;
+    // Marked removed so correcting the original cannot return the money again.
+    const marked = {
+      householdId: household._id,
+      activityId,
+      name,
+      notes,
+      date,
+      amount,
+      revision: (revision ?? 0) + 1,
+      removed: true,
+      reopened: true,
+    };
+    if (state) await ctx.db.replace("billEntryState", state._id, marked);
+    else await ctx.db.insert("billEntryState", marked);
+
+    // A posted hold was released above. Anything else goes back to its series when
+    // that still holds it unchanged, and stands alone as a one-off when not.
+    if (!item.pendingId && !(await reopenInSeries(ctx, household, item))) {
+      const original = originalDate ?? item.occurrence!.date;
+      await ctx.db.insert("billPlans", {
+        ...item.occurrence!,
+        householdId: household._id,
+        frequency: "Never",
+        revision: 0,
+        slot,
+        seriesId: planId,
+        ...(original !== item.occurrence!.date && { originalDate: original }),
+      });
+    }
+    await appendActivity(
+      ctx,
+      write,
+      {
+        name,
+        notes,
+        date: localToday(household, write.now),
+        amount: impact,
+        included: false,
+        revision: 0,
+      },
+      {
+        actionType: "reversal",
+        impact,
+        faceAmount: 0n,
+        originalId: activityId,
+        planId,
+        slot,
+        originalDate,
+        dueDate: item.dueDate ?? occurrence.date,
+      },
+    );
     await finishWrite(ctx, write, account._id);
     return null;
   },

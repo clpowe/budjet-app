@@ -29,6 +29,8 @@ export default defineSchema({
     ...transactionFields,
     revision: v.number(),
     removed: v.boolean(),
+    /** Set by undo: the occurrence is owed again, so it cannot be undone twice. */
+    reopened: v.optional(v.boolean()),
   }).index("by_activityId", ["activityId"]),
   /** A manual balance correction. Nothing is inferred paid from it. */
   billCheckpoints: defineTable({

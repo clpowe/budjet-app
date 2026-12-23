@@ -120,6 +120,7 @@ type Audit = Pick<
   | "originalId"
   | "pendingId"
   | "snapshot"
+  | "occurrence"
 >;
 type Entry = Pick<
   Doc<"billActivity">,
