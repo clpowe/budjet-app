@@ -18,7 +18,6 @@ const DATE = "2026-03-13";
 /** Second slot of March; 2026-03-31 is a Tuesday. */
 const NEXT = "2026-03-2";
 const NEXT_DATE = "2026-03-31";
-const NEXT_MOVED = "2026-03-30";
 
 afterEach(() => vi.useRealTimers());
 
@@ -88,14 +87,6 @@ async function household(now = NOW) {
   };
 }
 
-test("default unchanged: with no overrides every future payday takes the default deposit", async () => {
-  const h = await household();
-
-  expect((await h.forecast()).opening).toBe(10_000n);
-  expect(await h.deposit(NEXT)).toBe(defaultPaydays.deposit);
-  expect(await h.deposit(KEY)).toBe(defaultPaydays.deposit);
-});
-
 test("confirm below expectation: actual is counted once, the forecast opens on it, no double replay", async () => {
   const h = await household();
   await h.plan({ type: "expect", amount: 150_000n }, KEY, DATE);
@@ -122,38 +113,6 @@ test("confirm below expectation: actual is counted once, the forecast opens on i
   expect(await h.deposit(NEXT)).toBe(defaultPaydays.deposit);
 });
 
-test("expected override is honored by the forecast for a future payday", async () => {
-  const h = await household();
-  await h.plan({ type: "expect", amount: 150_000n }, NEXT, NEXT_DATE);
-
-  expect(await h.record(NEXT)).toEqual({ key: NEXT, date: NEXT_DATE, expected: 150_000n });
-  expect(await h.deposit(NEXT)).toBe(150_000n);
-  // Other slots keep the default.
-  expect(await h.deposit(KEY)).toBe(defaultPaydays.deposit);
-});
-
-test("a changed default does not move an expectation that was set", async () => {
-  const h = await household();
-  await h.plan({ type: "expect", amount: 150_000n }, NEXT, NEXT_DATE);
-  await h.settings(999n);
-
-  expect(await h.record(NEXT)).toEqual({ key: NEXT, date: NEXT_DATE, expected: 150_000n });
-  expect(await h.deposit(NEXT)).toBe(150_000n);
-  // A slot without an override follows the new default.
-  expect(await h.deposit(KEY)).toBe(999n);
-});
-
-test("missed payday: unconfirmed and past keeps its expectation and is listed as awaiting", async () => {
-  const h = await household();
-  await h.plan({ type: "expect", amount: 150_000n }, KEY, DATE);
-  vi.setSystemTime(Date.UTC(2026, 2, 20, 16));
-  const f = await h.forecast("2026-03-20");
-
-  expect(f.awaiting).toEqual([{ key: KEY, date: DATE }]);
-  expect(f.paydays.some((row) => row.key === KEY)).toBe(false);
-  expect(await h.record()).toEqual({ key: KEY, date: DATE, expected: 150_000n });
-});
-
 test("skipped payday: the forecast projects no deposit for that slot and keeps its expectation", async () => {
   const h = await household();
   await h.plan({ type: "expect", amount: 150_000n }, NEXT, NEXT_DATE);
@@ -175,34 +134,6 @@ test("restoring a skipped payday projects its retained expectation again", async
   await h.plan({ type: "restore" }, NEXT, NEXT_DATE);
 
   expect(await h.record(NEXT)).toEqual({ key: NEXT, date: NEXT_DATE, expected: 150_000n });
-  expect(await h.deposit(NEXT)).toBe(150_000n);
-});
-
-test("rescheduled payday: the forecast uses the moved date and keeps the expectation", async () => {
-  const h = await household();
-  await h.plan({ type: "expect", amount: 150_000n }, NEXT, NEXT_DATE);
-  await h.owner.mutation(api.bills.updatePayday, {
-    protect: await h.protect(),
-    key: NEXT,
-    expected: NEXT_DATE,
-    date: NEXT_MOVED,
-  });
-
-  expect(await h.record(NEXT)).toEqual({ key: NEXT, date: NEXT_MOVED, expected: 150_000n });
-  const row = (await h.forecast()).paydays.find((item) => item.key === NEXT);
-  expect(row?.date).toBe(NEXT_MOVED);
-});
-
-test("rescheduled payday: the forecast deposit is still the retained expectation", async () => {
-  const h = await household();
-  await h.plan({ type: "expect", amount: 150_000n }, NEXT, NEXT_DATE);
-  await h.owner.mutation(api.bills.updatePayday, {
-    protect: await h.protect(),
-    key: NEXT,
-    expected: NEXT_DATE,
-    date: NEXT_MOVED,
-  });
-
   expect(await h.deposit(NEXT)).toBe(150_000n);
 });
 

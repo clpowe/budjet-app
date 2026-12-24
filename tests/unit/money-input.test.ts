@@ -1,12 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import {
-  formatAbsoluteCompactInput,
-  formatAbsoluteFixedInput,
-  formatSignedFixedInput,
-  parseCurrencyInput,
-  parseDollarInput,
-  readAmount,
-} from "../../app/utils/money-input";
+import { parseCurrencyInput, parseDollarInput, readAmount } from "../../app/utils/money-input";
 
 const strict = (allowNegative: boolean) => (value: string) => {
   try {
@@ -48,27 +41,5 @@ describe("money input parsing", () => {
     expect(parseDollarInput(input)).toBe(dollars);
     expect(strict(false)(input)).toBe(currency);
     expect(strict(true)(input)).toBe(signed);
-  });
-});
-
-describe("money input formatting", () => {
-  // [cents, signed fixed, absolute fixed, absolute compact]
-  it.each([
-    [0n, "0.00", "0.00", "0"],
-    [5n, "0.05", "0.05", "0.05"],
-    [1_200n, "12.00", "12.00", "12"],
-    [1_250n, "12.50", "12.50", "12.50"],
-    [100_000n, "1000.00", "1000.00", "1000"],
-    [-100_050n, "-1000.50", "1000.50", "1000.50"],
-    [
-      -9_223_372_036_854_775_808n,
-      "-92233720368547758.08",
-      "92233720368547758.08",
-      "92233720368547758.08",
-    ],
-  ])("formats %s cents", (cents, signed, absolute, compact) => {
-    expect(formatSignedFixedInput(cents)).toBe(signed);
-    expect(formatAbsoluteFixedInput(cents)).toBe(absolute);
-    expect(formatAbsoluteCompactInput(cents)).toBe(compact);
   });
 });

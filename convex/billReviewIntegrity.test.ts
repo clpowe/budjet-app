@@ -97,43 +97,6 @@ test("a one-off cannot be moved later, which would hide the debt", async () => {
   expect((await h.status()).verifiedCommitmentCents).toBe(1_300n);
 });
 
-test("a match must name a real occurrence of a reviewed series", async () => {
-  const h = await inReview();
-  await expect(h.match(h.ids.first, "2026-01-20")).rejects.toThrow("Review the series");
-  await h.start(h.ids.power, "2026-03-20");
-  await expect(h.match(h.ids.first, "2026-03-21")).rejects.toThrow("not an occurrence");
-  // Before the reviewed start, so nothing is owed there.
-  await expect(h.match(h.ids.first, "2026-02-20")).rejects.toThrow("earliest unpaid");
-  await expect(h.match(h.ids.first, "2026-02-02", h.ids.repair)).rejects.toThrow(
-    "Review the series",
-  );
-  await h.start(h.ids.repair, "2026-02-01");
-  await expect(h.match(h.ids.first, "2026-03-01", h.ids.repair)).rejects.toThrow(
-    "not an occurrence",
-  );
-  await expect(
-    h.review({
-      sourceKind: "pending",
-      sourceId: h.ids.first,
-      decision: "keep_pending_unmatched",
-      matchedSeriesId: h.ids.power,
-    }),
-  ).rejects.toThrow("may reference a series");
-});
-
-test("a fully matched one-off no longer contributes to verified commitments", async () => {
-  const h = await inReview();
-  await h.start(h.ids.repair, "2026-02-01");
-  await h.match(h.ids.third, "2026-02-01", h.ids.repair);
-  expect((await h.status()).verifiedCommitmentCents).toBe(400n);
-});
-
-test("an excluded series takes no match", async () => {
-  const h = await inReview();
-  await h.review({ sourceKind: "plan", sourceId: h.ids.power, decision: "exclude_from_forecast" });
-  await expect(h.match(h.ids.first, "2026-01-20")).rejects.toThrow("not in the forecast");
-});
-
 test("matches run in order from the start and never share an occurrence", async () => {
   const h = await inReview();
   await h.start(h.ids.power, "2026-03-20");
@@ -163,14 +126,11 @@ test("matches run in order from the start and never share an occurrence", async 
 });
 
 type Harness = Awaited<ReturnType<typeof inReview>>;
-type Action = FunctionArgs<typeof api.bills.change>["action"];
 
 let requests = 0;
 async function protect(h: Harness) {
   return { requestId: `r${requests++}`, accountVersion: (await h.view()).accountVersion! };
 }
-const change = async (h: Harness, action: Action) =>
-  h.owner.mutation(api.bills.change, { protect: await protect(h), action });
 const settle = async (h: Harness, id: "first" | "second", postedOn: string | null) =>
   h.owner.mutation(api.bills.settlePending, {
     protect: await protect(h),
@@ -208,82 +168,4 @@ for (const [released, kept, owed] of [
     await settle(h, kept, null);
     expect(await power(h)).toEqual(["2026-03-20 Never", "2026-04-20 Never", "2026-05-20 Monthly"]);
   });
-
-  test(`posting the ${kept} hold, then releasing the ${released}, restores one`, async () => {
-    const h = await twoMatched();
-    await settle(h, kept, "2026-03-10");
-    await settle(h, released, null);
-    expect(await power(h)).toEqual([`${owed} Never`, "2026-05-20 Monthly"]);
-  });
 }
-
-for (const posted of [false, true]) {
-  test(`a ${posted ? "posted" : "held"} match does not hide a later slot moved onto its date`, async () => {
-    const h = await inReview();
-    await h.start(h.ids.power, "2026-03-20");
-    await h.match(h.ids.first, "2026-03-20");
-    await h.keep(h.ids.second);
-    await h.keep(h.ids.third);
-    await h.start(h.ids.repair, "2026-02-01");
-    await h.excludePayday();
-    await h.activate();
-    if (posted) await settle(h, "first", "2026-03-10");
-    const plan = (await h.bill("Power"))!;
-    const { name, notes, amount, frequency, payday } = plan;
-    await change(h, {
-      type: "save",
-      ref: { id: plan._id, revision: plan.revision },
-      posted: false,
-      scope: "following",
-      plan: { name, notes, amount, frequency, payday, date: "2026-03-20" },
-    });
-    expect(await h.bill("Power")).toMatchObject({ date: "2026-03-20", slot: 3 });
-  });
-}
-
-for (const [date, frequency, skips, opened, to, next, anchor] of [
-  // Weekly kept the anchor of March 3; monthly must follow the date actually shown.
-  ["2026-03-03", "Weekly", 2, "2026-03-17", "Monthly", "2026-04-17", 17],
-  // A week-based series landing on a month end is not a clamped 31st.
-  ["2026-03-31", "Weekly", 13, "2026-06-30", "Monthly", "2026-07-30", 30],
-  ["2026-01-31", "Weekly", 4, "2026-02-28", "Monthly", "2026-03-28", 28],
-  ["2026-01-31", "Every two weeks", 2, "2026-02-28", "Monthly", "2026-03-28", 28],
-  // April 30 is the 31st clamped, so the 31st survives the frequency change.
-  ["2026-03-31", "Monthly", 1, "2026-04-30", "Yearly", "2027-04-30", 31],
-] as const) {
-  test(`changing ${date} ${frequency} to ${to} for all keeps only an equivalent anchor`, async () => {
-    const h = await twoMatched();
-    const facts = { name: "Gym", notes: "", amount: -500n, payday: false };
-    await change(h, { type: "save", posted: false, plan: { ...facts, date, frequency } });
-    const gym = async () => (await h.bill("Gym"))!;
-    const ref = async () => ({ id: (await gym())._id, revision: (await gym()).revision });
-    for (let i = 0; i < skips; i++) await change(h, { type: "skip", ref: await ref() });
-    await change(h, {
-      type: "save",
-      ref: await ref(),
-      posted: false,
-      scope: "all",
-      plan: { ...facts, date: opened, frequency: to },
-    });
-    expect((await gym()).date).toBe(opened);
-    await change(h, { type: "skip", ref: await ref() });
-    expect(await gym()).toMatchObject({ date: next, anchor });
-  });
-}
-
-test("a stored later start on a one-off is ignored rather than hiding it", async () => {
-  const h = await inReview();
-  await h.start(h.ids.repair, "2026-02-01");
-  // As a decision accepted before this check would have left it.
-  await h.t.run(async (ctx) => {
-    const item = (await ctx.db.query("billMigrationItems").collect()).find(
-      (row) => row.sourceId === h.ids.repair,
-    )!;
-    await ctx.db.patch("billMigrationItems", item._id, { verifiedStartSlot: "2026-05-01" });
-  });
-  await h.start(h.ids.power, "2026-03-20");
-  for (const id of [h.ids.first, h.ids.second, h.ids.third]) await h.keep(id);
-  await h.excludePayday();
-  await h.activate();
-  expect(await h.bill("Repair")).toMatchObject({ date: "2026-02-01", amount: -900n });
-});

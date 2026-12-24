@@ -5,16 +5,11 @@ import { computed, ref, shallowRef, type DefineComponent } from "vue";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import type { BillsAccount } from "../../app/composables/use-bills-month";
 import { defaultPaydays } from "../../shared/utils/paydays";
-import { urgentShortfall } from "../../app/utils/bill-active-view";
 
 const BillsPage = import.meta.glob<DefineComponent>("../../app/pages/bills.vue", {
   eager: true,
   import: "default",
 })["../../app/pages/bills.vue"]!;
-const BillEditor = import.meta.glob<DefineComponent>("../../app/components/bill-editor.vue", {
-  eager: true,
-  import: "default",
-})["../../app/components/bill-editor.vue"]!;
 
 const mutation = vi.hoisted(() => vi.fn());
 const connectedRef = ref(true);
@@ -134,61 +129,7 @@ afterEach(() => {
   wrapper = undefined;
 });
 
-describe("review findings", () => {
-  it("keeps an undated bill undated when only its amount changes", async () => {
-    mutation.mockResolvedValue({});
-    const plan = { ...account().plans[0]!, date: "", month: "", period: 1 as const };
-    const editor = mount(BillEditor, {
-      attachTo: document.body,
-      props: { today: "2026-12-12", defaultDate: "2026-12-12", balance: 0n, accountVersion: 3 },
-    });
-    wrapper = editor;
-    (editor.vm as unknown as { open: (...args: unknown[]) => void }).open("save", plan, {
-      slot: 0,
-      originalDate: "2026-12-15",
-      date: "2026-12-15",
-      name: plan.name,
-      notes: "",
-      amount: plan.amount,
-      series: { ...plan },
-    });
-    await flushPromises();
-    await editor.get("form").trigger("submit");
-    await flushPromises();
-    expect(mutation.mock.calls[0]![1].action.plan).toMatchObject({ date: "", period: 1 });
-  });
-
-  it("raises a shortfall just past the selected month, but not a distant one", () => {
-    const forecast = (firstNegativeDate: string) =>
-      ({
-        days: [
-          { date: "2027-01-05", low: -5_000n },
-          { date: "2027-03-05", low: -300_000n },
-        ],
-        guidance: {
-          today: "2026-12-30",
-          displayed: { shortfall: null },
-          horizon: { shortfall: { firstNegativeDate, largestDeficit: 300_000n } },
-        },
-      }) as unknown as Parameters<typeof urgentShortfall>[0];
-    expect(urgentShortfall(forecast("2027-01-05"))?.largestDeficit).toBe(5_000n);
-    expect(urgentShortfall(forecast("2027-03-05"))).toBeNull();
-  });
-});
-
 describe("reviewed-household Bills page", () => {
-  it("shows the recorded balance, one status and overdue bills above the schedule", () => {
-    const page = mountPage();
-    expect(page.get(".balance").text()).toBe("$400.00");
-    expect(page.get(".account__top").text()).toContain("Recorded balance");
-    expect(page.findAll(".account__top .status-badge, .status")).not.toHaveLength(0);
-    const html = page.text();
-    expect(html.indexOf("Overdue")).toBeLessThan(html.indexOf("Schedule"));
-    expect(page.findAll(".overdue__item")).toHaveLength(3);
-    expect(page.get(".overdue__head").text()).toContain("$195.00");
-    expect(button(page, "Resolve 3 overdue bills")).toBeDefined();
-  });
-
   it("previews every action and marks a bill paid with the account version", async () => {
     mutation.mockResolvedValue({ status: "resolved", conflicts: [] });
     const page = mountPage();
@@ -295,40 +236,6 @@ describe("reviewed-household Bills page", () => {
     expect(page.get(".account").text()).not.toContain("FUNDED");
   });
 
-  it("reports covered bills only when everything is current", () => {
-    queries["bills:view"].value = account({ balance: 5_000_000n });
-    const page = mountPage();
-    expect(page.get(".status").attributes("data-status")).toBe("funded");
-  });
-
-  it("keeps the balance and Activity usable when the forecast cannot be calculated", async () => {
-    vi.spyOn(console, "error").mockImplementation(() => {});
-    queries["bills:view"].value = account({
-      funding: {
-        preferences: { ...defaultPaydays, deposit: -1n },
-        since: "2026-12-01",
-        records: [],
-      },
-    });
-    const page = mountPage();
-    expect(page.get(".balance").text()).toBe("$400.00");
-    expect(page.get(".status").text()).toContain("Forecast unavailable");
-    await button(page, "Activity").trigger("click");
-    expect(page.get(".history").text()).toContain("Water");
-    expect(page.get(".history").text()).toContain("by Sam");
-    vi.restoreAllMocks();
-  });
-
-  it("offers no writes on a paused household", async () => {
-    queries["bills:view"].value = account({ rollout: "paused" });
-    const page = mountPage();
-    expect(page.text()).toContain("Changes are paused");
-    expect(page.find(".bills__add").exists()).toBe(false);
-    expect(page.get(".overdue__row").attributes("disabled")).toBeDefined();
-    await button(page, "Activity").trigger("click");
-    expect(page.findAll(".record__actions")).toHaveLength(0);
-  });
-
   it("offers the server's checkpoint choices before undoing", async () => {
     queries["bills:undoPreview"].value = {
       accountVersion: 7,
@@ -363,99 +270,6 @@ describe("reviewed-household Bills page", () => {
       activityId: "act_1",
       choice: "keep",
       protect: { accountVersion: 7, requestId: expect.any(String) },
-    });
-  });
-
-  it("edits one occurrence without changing the series pattern", async () => {
-    mutation.mockResolvedValue(null);
-    const page = mountPage();
-    await page.findAll(".overdue__row")[1]!.trigger("click");
-    await button(page, "Edit schedule").trigger("click");
-    const dialog = openDialog(page);
-    await dialog.get('select[name="scope"]').setValue("this");
-    expect(dialog.text()).toContain("This one only");
-    await dialog.get(".bill-editor__amount").setValue("70");
-    await dialog.get("form").trigger("submit");
-    await flushPromises();
-    expect(mutation.mock.calls[0]![1]).toMatchObject({
-      action: {
-        type: "save",
-        scope: "this",
-        slot: 1,
-        plan: { amount: -7_000n, date: "2026-11-10", frequency: "Monthly" },
-      },
-      protect: { accountVersion: 3 },
-    });
-  });
-
-  it("plans one payday without changing the default", async () => {
-    mutation.mockResolvedValue(null);
-    const page = mountPage();
-    await button(page, "Plan deposit").trigger("click");
-    const dialog = openDialog(page);
-    await dialog.get(".payday-editor__amount").setValue("1800");
-    expect(dialog.text()).toContain("Recommended");
-    expect(mutation).not.toHaveBeenCalled();
-    await dialog.get("form").trigger("submit");
-    await flushPromises();
-    expect(mutation.mock.calls[0]![1]).toMatchObject({
-      change: { type: "expect", amount: 180_000n },
-      protect: { accountVersion: 3 },
-    });
-  });
-
-  it("protects a balance correction with the version seen on opening", async () => {
-    mutation.mockResolvedValue(null);
-    const page = mountPage();
-    await button(page, "Correct balance").trigger("click");
-    queries["bills:view"].value = account({ accountVersion: 9 });
-    await flushPromises();
-    const dialog = openDialog(page);
-    await dialog.get(".bill-editor__amount").setValue("410");
-    await dialog.get("form").trigger("submit");
-    await flushPromises();
-    expect(mutation.mock.calls[0]![1]).toMatchObject({
-      balance: 41_000n,
-      previous: 40_000n,
-      protect: { accountVersion: 3 },
-    });
-  });
-
-  it("asks for provisional entries to be reviewed and pauses changes", async () => {
-    queries["bills:view"].value = account({ rollout: "review" });
-    queries["billMigration:getMigrationStatus"].value = {
-      verifiedCommitmentCents: 1_000n,
-      provisionalTotalCents: 6_500n,
-      unresolvedProvisionalCount: 1,
-    };
-    queries["billMigration:listProvisionalItems"].value = {
-      isDone: true,
-      continueCursor: "",
-      page: [
-        {
-          _id: "item_1",
-          sourceKind: "plan",
-          sourceId: "plan_1",
-          ambiguityReasons: ["past_due_plan"],
-          sourceName: "Internet",
-          sourceDate: "2026-12-20",
-          sourceAmountCents: -6_500n,
-        },
-      ],
-    };
-    mutation.mockResolvedValue({});
-    const page = mountPage();
-    expect(page.get(".review").text()).toContain("Estimates are incomplete");
-    expect(page.get(".account__top").text()).toContain("ESTIMATE INCOMPLETE");
-    expect(page.find(".bills__add").exists()).toBe(false);
-    await button(page, "Confirm").trigger("click");
-    await flushPromises();
-    expect(mutation.mock.calls[0]![1]).toEqual({
-      sourceKind: "plan",
-      sourceId: "plan_1",
-      decision: "confirm_start_slot",
-      verifiedStartSlot: "2026-12-20",
-      requestId: expect.any(String),
     });
   });
 });

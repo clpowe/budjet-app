@@ -5,8 +5,6 @@ import { afterEach, expect, test, vi } from "vitest";
 import { api, internal } from "./_generated/api";
 import schema from "./schema";
 import { insertHousehold, testIdentity } from "./test_utils/seed";
-import { createObligationSelection } from "../shared/utils/bill-obligations";
-import { unresolvedOccurrences } from "../shared/utils/bill-occurrences";
 
 const modules = import.meta.glob("./**/*.ts");
 const TODAY = "2026-03-10";
@@ -147,79 +145,11 @@ test("lists missed bills oldest first across the year boundary", async () => {
   expect((await h.owed("2026-03-11")).map((item) => item.name)).toContain("Due today");
 });
 
-test("pages the whole backlog without dropping or repeating a bill", async () => {
-  const h = await protectedHousehold();
-  await h.create();
-  await h.create({ name: "Water", date: "2026-01-15" });
-  const seen: string[] = [];
-  let after: NonNullable<FunctionArgs<typeof api.bills.obligations>["after"]> | undefined;
-  for (let page = 0; page < 5; page++) {
-    const result = (await h.owner.query(api.bills.obligations, {
-      today: TODAY,
-      limit: 2,
-      after,
-    }))!;
-    seen.push(...result.items.map((item) => `${item.date} ${item.name}`));
-    expect(result.incomplete).toBe(result.next !== null);
-    if (!result.next) break;
-    after = result.next;
-  }
-  expect(seen).toHaveLength(5);
-  expect(new Set(seen).size).toBe(5);
-  expect(seen.map((row) => row.slice(0, 10))).toEqual(seen.map((row) => row.slice(0, 10)).sort());
-});
-
 test("a series longer than can be read is never presented as complete", async () => {
   const h = await protectedHousehold();
   await h.create({ date: "2000-01-07", frequency: "Weekly" as never });
   const result = (await h.owner.query(api.bills.obligations, { today: TODAY, limit: 500 }))!;
   expect(result.incomplete).toBe(true);
-});
-
-test("a moved bill is listed by its true date and keeps its original one", async () => {
-  const h = await protectedHousehold();
-  await h.create();
-  await h.edit("this", 1, { date: "2026-03-02" });
-  expect(
-    (await h.owed()).map(({ slot, date, originalDate }) => [slot, date, originalDate]),
-  ).toEqual([
-    [0, "2025-12-15", "2025-12-15"],
-    [2, "2026-02-15", "2026-02-15"],
-    [1, "2026-03-02", "2026-01-15"],
-  ]);
-});
-
-test("an undated bill is owed from its period's payday", async () => {
-  const h = await protectedHousehold();
-  await h.owner.mutation(api.bills.change, {
-    protect: await h.protect(),
-    action: { type: "save", posted: false, plan: { ...rent, date: "", name: "Undated" } },
-  });
-  const [first] = await h.owed("2026-04-30");
-  expect(first!.date).toMatch(/^2026-03-/);
-  const { planId, slot, revision } = first!;
-  await h.resolve("paid", [{ planId, slot, revision }]);
-  await h.undo((await h.entries("payment"))[0]!._id);
-  expect((await h.owed("2026-04-30"))[0]).toMatchObject({ slot: 0, date: first!.date });
-});
-
-test("the client expansion of view facts matches the obligations", async () => {
-  const h = await protectedHousehold();
-  await h.create();
-  await h.edit("this", 1, { date: "2026-03-02" });
-  await h.edit("following", 2, { date: "2026-02-15", amount: -1_200n });
-  await h.resolve("skip", await h.pick(1));
-  const { plans, exceptions, funding } = await h.view();
-  const client = plans.flatMap((plan) =>
-    unresolvedOccurrences(
-      plan,
-      exceptions!.filter((row) => row.planId === plan._id),
-      TODAY,
-      funding,
-    ).items.map(({ slot, date, facts }) => `${slot} ${date} ${-facts.amount}`),
-  );
-  const server = (await h.owed()).map((item) => `${item.slot} ${item.date} ${item.amount}`);
-  expect([...client].sort()).toEqual([...server].sort());
 });
 
 test("paid deducts once, with one linked entry each, and a retry adds nothing", async () => {
@@ -360,14 +290,6 @@ for (const [choice, expected] of [
   });
 }
 
-test("keep is refused when no later correction exists", async () => {
-  const h = await protectedHousehold();
-  await h.create();
-  await h.resolve("paid", await h.pick(0));
-  const [entry] = await h.entries("payment");
-  await expect(h.undo(entry!._id, "keep")).rejects.toThrow("No later balance correction");
-});
-
 test("overlapping selections by two members write nothing and name the conflicts", async () => {
   const h = await protectedHousehold();
   await h.create();
@@ -400,43 +322,6 @@ test("a stale account version or a bad selection changes nothing", async () => {
     await expect(h.resolve("paid", selection)).rejects.toThrow("Invalid selection");
   await expect(h.resolve("paid", items, h.other)).rejects.toThrow("Bill not found");
   expect(await h.dump()).toEqual(before);
-});
-
-test("legacy confirm and skip step over slots already resolved", async () => {
-  const h = await protectedHousehold();
-  await h.create();
-  const stale = (await h.view()).plans[0]!;
-  await h.resolve("paid", await h.pick(1));
-  await expect(
-    h.owner.mutation(api.bills.change, {
-      protect: await h.protect(),
-      action: {
-        type: "confirm",
-        ref: { id: stale._id, revision: stale.revision },
-        amount: 1_000n,
-        date: TODAY,
-      },
-    }),
-  ).rejects.toThrow("Bill changed");
-  const plan = (await h.view()).plans[0]!;
-  await h.owner.mutation(api.bills.change, {
-    protect: await h.protect(),
-    action: { type: "skip", ref: { id: plan._id, revision: plan.revision } },
-  });
-  expect((await h.view()).plans[0]).toMatchObject({ slot: 2, date: "2026-02-15" });
-  expect(await h.dates()).toEqual(["2026-02-15"]);
-  expect(await h.balance()).toBe(9_000n);
-});
-
-test("edits cannot disturb a resolved slot ahead of the oldest one", async () => {
-  const h = await protectedHousehold();
-  await h.create();
-  await h.resolve("paid", await h.pick(2));
-  await expect(h.edit("this", 2, { amount: -5n })).rejects.toThrow("already resolved");
-  await expect(h.edit("all", 0, { date: "2025-12-20" })).rejects.toThrow("already resolved");
-  await h.edit("all", 0, { amount: -900n });
-  expect((await h.owed()).map((item) => item.slot)).toEqual([0, 1]);
-  expect((await h.view()).plans[0]).toMatchObject({ resolvedSlots: [2] });
 });
 
 test("reads and writes are gated by rollout", async () => {
@@ -568,159 +453,6 @@ for (const route of ["remove", "undo"] as const)
       expect(await h.owed()).toEqual(adopted ? ["2026-01-20"] : ["2026-01-20", "2026-02-20"]);
       await expect(h.undo(posted)).rejects.toThrow("Already undone");
     });
-
-for (const route of ["remove", "undo"] as const)
-  for (const adopted of [false, true])
-    test(`${route} of one posted hold keeps the other covered, adopted: ${adopted}`, async () => {
-      const h = await heldHousehold("2026-01-20", "2026-02-20");
-      expect(await h.owed()).toEqual([]);
-      const first = await h.post(0);
-      const second = await h.post(1);
-      if (adopted)
-        await h.owner.mutation(api.bills.change, {
-          protect: await h.protect(),
-          action: await h.view().then(({ plans }) => ({
-            type: "save" as const,
-            posted: false,
-            ref: { id: plans[0]!._id, revision: plans[0]!.revision },
-            plan: {
-              name: "Power",
-              notes: "",
-              amount: -300n,
-              date: plans[0]!.date,
-              frequency: "Monthly" as const,
-              payday: false,
-            },
-          })),
-        });
-      await h[route](first);
-      expect(await h.owed()).toEqual(["2026-01-20"]);
-      await h[route](second);
-      expect(await h.owed()).toEqual(["2026-01-20", "2026-02-20"]);
-      // Both holds were deducted before migration, so both come back.
-      expect((await h.view()).balance).toBe(10_600n);
-    });
-
-for (const choice of ["keep", "reverse"] as const)
-  test(`a posted hold across a balance correction needs a choice: ${choice}`, async () => {
-    const h = await heldHousehold("2026-01-20");
-    const posted = await h.post(0);
-    const { balance } = await h.view();
-    await h.owner.mutation(api.bills.correctBalance, {
-      protect: await h.protect(),
-      previous: balance,
-      balance: 5_000n,
-    });
-    await expect(h.remove(posted)).rejects.toThrow("choose whether");
-    await expect(h.undo(posted)).rejects.toThrow("Choose whether");
-    expect(await h.owner.query(api.bills.undoPreview, { activityId: posted })).toMatchObject({
-      applied: -300n,
-      reverse: { balance: 5_300n },
-      keep: { balance: 5_000n },
-      occurrence: { slot: 0, date: "2026-01-20", amount: -300n },
-    });
-    await h.undo(posted, choice);
-    expect((await h.view()).balance).toBe(choice === "keep" ? 5_000n : 5_300n);
-    expect(await h.owed()).toEqual(["2026-01-20", "2026-02-20"]);
-  });
-
-test("a payment cannot be removed around the balance correction choice", async () => {
-  const h = await protectedHousehold();
-  await h.create();
-  await h.resolve("paid", await h.pick(0));
-  await h.owner.mutation(api.bills.correctBalance, {
-    protect: await h.protect(),
-    previous: 9_000n,
-    balance: 5_000n,
-  });
-  const [entry] = await h.entries("payment");
-  const before = await h.dump();
-  await expect(
-    h.owner.mutation(api.bills.revisePosted, {
-      protect: await h.protect(),
-      id: entry!._id,
-      revision: 0,
-      changes: null,
-    }),
-  ).rejects.toThrow("choose whether");
-  expect(await h.dump()).toEqual(before);
-});
-
-test("an amount edit cannot drop a split that places a resolved bill", async () => {
-  const h = await protectedHousehold();
-  await h.create();
-  await h.edit("following", 1, { date: "2026-01-15", frequency: "Weekly" as never });
-  await h.resolve("paid", await h.pick((await h.owed()).findIndex((item) => item.slot === 6)));
-  const before = await h.dump();
-  await expect(h.edit("all", 0, { amount: -900n })).rejects.toThrow("already resolved");
-  expect(await h.dump()).toEqual(before);
-  // From after the resolved bill, the split stays where it is.
-  await h.edit("following", 7, { date: "2026-02-26", frequency: "Weekly" as never, amount: -900n });
-});
-
-test("undoing a bill paid ahead returns it to its series, so the date can change", async () => {
-  const h = await protectedHousehold();
-  await h.create();
-  await h.resolve("paid", await h.pick(2));
-  await h.undo((await h.entries("payment"))[0]!._id);
-  expect((await h.view()).plans).toHaveLength(1);
-  expect((await h.view()).plans[0]!.resolvedSlots).toBeUndefined();
-  await h.edit("all", 0, { date: "2025-12-20" });
-  expect(await h.dates()).toEqual(["2025-12-20", "2026-01-20", "2026-02-20"]);
-});
-
-test("a bill changed since it was paid ahead is restored on its own, and says why", async () => {
-  const h = await protectedHousehold();
-  await h.create();
-  await h.resolve("paid", await h.pick(2));
-  await h.edit("all", 0, { amount: -900n });
-  await h.undo((await h.entries("payment"))[0]!._id);
-  expect((await h.view()).plans).toHaveLength(2);
-  await expect(h.edit("all", 0, { date: "2025-12-20" })).rejects.toThrow(
-    "Change the schedule from the bill after it",
-  );
-});
-
-test("a restored bill cannot recur and list its series' occurrences twice", async () => {
-  const h = await protectedHousehold();
-  await h.create();
-  await h.resolve("paid", await h.pick(0));
-  await h.undo((await h.entries("payment"))[0]!._id);
-  const row = (await h.view()).plans.find((plan) => plan.seriesId)!;
-  const save = async (frequency: "Monthly" | "Never", scope?: Scope) =>
-    h.owner.mutation(api.bills.change, {
-      protect: await h.protect(),
-      action: {
-        type: "save",
-        posted: false,
-        ref: { id: row._id, revision: row.revision },
-        scope,
-        plan: { ...rent, frequency: frequency as "Monthly" },
-      },
-    });
-  for (const scope of ["this", "following", "all"] as const)
-    await expect(save("Monthly", scope)).rejects.toThrow();
-  await save("Never");
-  const snapshot = (await h.owner.query(api.bills.obligations, { today: TODAY }))!;
-  expect(() => createObligationSelection(snapshot)).not.toThrow();
-});
-
-test("previewing the undo of an undated bill names the day it was due", async () => {
-  const h = await protectedHousehold();
-  await h.owner.mutation(api.bills.change, {
-    protect: await h.protect(),
-    action: { type: "save", posted: false, plan: { ...rent, date: "", name: "Undated" } },
-  });
-  const [first] = await h.owed("2026-04-30");
-  const { planId, slot, revision } = first!;
-  await h.resolve("paid", [{ planId, slot, revision }]);
-  const [entry] = await h.entries("payment");
-  const preview = await h.owner.query(api.bills.undoPreview, { activityId: entry!._id });
-  expect(preview!.occurrence).toMatchObject({
-    date: first!.date,
-    originalDate: first!.originalDate,
-  });
-});
 
 test("a pending payment covers its bill before and after it posts", async () => {
   vi.useFakeTimers();

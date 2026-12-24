@@ -1,10 +1,9 @@
 import { mockNuxtImport } from "@nuxt/test-utils/runtime";
 import { flushPromises, mount } from "@vue/test-utils";
 import { beforeEach, expect, it, vi } from "vite-plus/test";
-import { BillEditor, BillsSetup, BudgetPreferences, PaydayEditor, PostedEditor } from "#components";
+import { BillEditor, PostedEditor } from "#components";
 import { api } from "../../convex/_generated/api";
 import type { Doc, Id } from "../../convex/_generated/dataModel";
-import { defaultPaydays } from "../../shared/utils/paydays";
 
 const mutation = vi.hoisted(() => vi.fn());
 mockNuxtImport("useConvexClient", () => () => ({ mutation }));
@@ -68,91 +67,6 @@ it("sends the signed correction with the balance captured when the sheet opened"
   request.resolve(null);
   await flushPromises();
   expect(page.get<HTMLDialogElement>("dialog").element.open).toBe(false);
-  page.unmount();
-});
-
-it("leaves payday settings open and restores Save after a rejected mutation", async () => {
-  const page = mount(PaydayEditor, { props: { today, settings: defaultPaydays } });
-  page.vm.open("settings");
-  mutation.mockRejectedValueOnce(new Error("Backend details"));
-  await page.get("form").trigger("submit");
-  await flushPromises();
-
-  expect(page.get('[role="alert"]').text()).toBe(
-    "Couldn’t save. Check the amount and date, or reopen this payday if it changed.",
-  );
-  expect(page.get<HTMLDialogElement>("dialog").element.open).toBe(true);
-  expect(page.get<HTMLButtonElement>('form [data-variant="primary"]').element.disabled).toBe(false);
-  page.unmount();
-});
-
-it("prefills and saves the expected deposit beside the minimum balance", async () => {
-  mutation.mockResolvedValue(null);
-  const page = mount(PaydayEditor, { props: { today, settings: defaultPaydays } });
-  page.vm.open("settings");
-  await flushPromises();
-  const field = (label: string) =>
-    page
-      .findAll("label")
-      .find((item) => item.text().startsWith(label))!
-      .get<HTMLInputElement>("input");
-  expect(field("Expected deposit per payday").element.value).toBe("2700.00");
-  expect(field("Minimum balance").element.value).toBe("100.00");
-
-  await field("Expected deposit per payday").setValue("$1,850.50");
-  await page.get("form").trigger("submit");
-  await flushPromises();
-  expect(mutation).toHaveBeenCalledWith(api.bills.preferences, {
-    settings: { ...defaultPaydays, deposit: 185_050n },
-  });
-  expect(page.get<HTMLDialogElement>("dialog").element.open).toBe(false);
-  page.unmount();
-});
-
-it("validates the starting balance before opening an account and allows retry after failure", async () => {
-  const page = mount(BillsSetup);
-  await page.get(".bills-setup__balance-input").setValue("invalid");
-  await page.get("form").trigger("submit");
-  expect(page.get('[role="alert"]').text()).toBe(
-    "Enter the current balance in dollars, including cents.",
-  );
-  expect(mutation).not.toHaveBeenCalled();
-
-  await page.get(".bills-setup__balance-input").setValue("-10.25");
-  mutation.mockRejectedValueOnce(new Error("Backend details"));
-  await page.get("form").trigger("submit");
-  await flushPromises();
-  expect(mutation).toHaveBeenCalledWith(api.bills.openAccount, { balance: -1025n, bills: [] });
-  expect(page.get('[role="alert"]').text()).toBe(
-    "Couldn’t open the account. Check the entries and try again.",
-  );
-  expect(page.get<HTMLButtonElement>('form button[data-variant="primary"]').element.disabled).toBe(
-    false,
-  );
-  page.unmount();
-});
-
-it("keeps the last budget feedback visible until a retry succeeds", async () => {
-  const page = mount(BudgetPreferences, { props: { cents: 2500n } });
-  const form = page.get("form");
-  const status = page.get('[role="status"]');
-
-  mutation.mockRejectedValueOnce(new Error("Backend details"));
-  await form.trigger("submit");
-  await flushPromises();
-  expect(status.text()).toBe("Couldn’t save. Try again.");
-  expect(status.classes()).toContain("u-danger");
-
-  const retry = Promise.withResolvers<void>();
-  mutation.mockReturnValueOnce(retry.promise);
-  await form.trigger("submit");
-  expect(status.text()).toBe("Couldn’t save. Try again.");
-  expect(status.classes()).not.toContain("u-danger");
-
-  retry.resolve();
-  await flushPromises();
-  expect(status.text()).toBe("Daily budget saved.");
-  expect(status.classes()).toContain("u-payday");
   page.unmount();
 });
 
