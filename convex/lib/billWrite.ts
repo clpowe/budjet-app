@@ -2,11 +2,10 @@ import type { Infer } from "convex/values";
 import { v } from "convex/values";
 import type { Doc } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
+import { MAX_REQUEST_ID_LENGTH } from "../../shared/utils/bill-obligations";
 
 /** Required once a household is on the new writer. */
 export const protection = v.object({ requestId: v.string(), accountVersion: v.number() });
-
-const MAX_REQUEST_ID_LENGTH = 100;
 
 export type BillWrite = {
   /** True when the household uses the protected writer. */

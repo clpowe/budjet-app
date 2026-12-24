@@ -7,7 +7,7 @@ import { Temporal } from "./temporal";
 /** Maximum number of obligations accepted in one atomic `api.bills.resolveObligations` call. */
 export const MAX_OBLIGATION_BATCH_SIZE = 50;
 
-const MAX_REQUEST_ID_LENGTH = 100;
+export const MAX_REQUEST_ID_LENGTH = 100;
 
 export type ObligationAction = "paid" | "reflected" | "skip";
 export type UndoBalanceChoice = "keep" | "reverse";

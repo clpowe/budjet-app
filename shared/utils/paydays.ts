@@ -120,3 +120,19 @@ export function projectPaydays(
   }
   return projections;
 }
+
+export const PAYDAY_KEY_PATTERN = /^20\d\d-(0[1-9]|1[012])-[12]$/;
+
+// Older confirmations stored the scheduled payday in the notes, without a key.
+// Never infer a link from user-editable text on new or previously edited rows.
+export function legacyPaydayDate(item: {
+  revision?: number;
+  name: string;
+  amount: bigint;
+  notes: string;
+}): string | undefined {
+  if (item.revision !== undefined || item.name !== "Payday deposit" || item.amount <= 0n) {
+    return undefined;
+  }
+  return /^Payday · (20\d\d-\d\d-\d\d)$/.exec(item.notes)?.[1];
+}
